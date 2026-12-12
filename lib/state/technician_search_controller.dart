@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../core/localization/search_helpers.dart';
 import '../data/models/home_data.dart';
 import '../data/models/service_category.dart';
 import '../data/models/technician.dart';
@@ -27,32 +28,22 @@ class TechnicianSearchController extends ChangeNotifier {
 
   List<Technician> get results {
     if (!hasCriteria) return const <Technician>[];
-    final List<String> words = _query.toLowerCase().split(RegExp(r'\s+'))
-      ..removeWhere((String word) => word.isEmpty);
+    final String? catFilter = _categoryId?.toLowerCase() == 'ac'
+        ? 'ac_repair'
+        : _categoryId?.toLowerCase();
 
     final List<Technician> found = <Technician>[
       for (final Technician t in _data?.technicians ?? const <Technician>[])
-        if ((_categoryId == null || t.categoryId == _categoryId) &&
-            _matches(t, words))
+        if ((catFilter == null ||
+                (t.categoryId.toLowerCase() == 'ac'
+                        ? 'ac_repair'
+                        : t.categoryId.toLowerCase()) ==
+                    catFilter) &&
+            ArabicSearchHelper.matchesTechnician(t, _query))
           t,
     ];
-    found.sort((Technician a, Technician b) => a.distanceKm.compareTo(b.distanceKm));
+    found.sort((Technician a, Technician b) => b.rating.compareTo(a.rating));
     return found;
-  }
-
-  bool _matches(Technician technician, List<String> words) {
-    final String haystack =
-        '${technician.name} ${technician.profession} '
-                '${_categoryName(technician.categoryId)}'
-            .toLowerCase();
-    return words.every(haystack.contains);
-  }
-
-  String _categoryName(String id) {
-    for (final ServiceCategory category in categories) {
-      if (category.id == id) return category.name;
-    }
-    return '';
   }
 
   Future<void> load() async {

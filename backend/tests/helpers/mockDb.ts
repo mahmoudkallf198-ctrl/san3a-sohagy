@@ -32,9 +32,31 @@ export class InMemoryTestDb implements DbClient {
     const sql = text.replace(/\s+/g, ' ').trim();
 
     // USERS
-    if (sql.startsWith('SELECT u_id FROM users WHERE')) {
+    if (sql.startsWith('SELECT u_id') && sql.includes('($1::varchar')) {
       const [phone, email] = params;
       const found = this.users.filter((u) => (phone && u.u_phone === phone) || (email && u.u_email === email));
+      return this.res(found);
+    }
+    if (sql.startsWith('UPDATE users SET u_f_name = $1')) {
+      const [f, l, phone, email, hash, role, uid] = params;
+      const u = this.users.find((x) => x.u_id === Number(uid));
+      if (!u) return this.res([]);
+      u.u_f_name = f;
+      u.u_l_name = l;
+      u.u_phone = phone;
+      u.u_email = email;
+      u.u_password_hash = hash;
+      u.u_role = role;
+      u.u_updated_at = new Date().toISOString();
+      return this.res([u]);
+    }
+    if (
+      sql.startsWith('SELECT u_id, u_email, u_phone FROM users WHERE') ||
+      sql.startsWith('SELECT u_email, u_phone FROM users WHERE') ||
+      sql.startsWith('SELECT u_id FROM users WHERE u_phone = $1')
+    ) {
+      const [target] = params;
+      const found = this.users.filter((u) => u.u_phone === target || u.u_email === target);
       return this.res(found);
     }
     if (sql.startsWith('INSERT INTO users')) {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/localization/app_localizations.dart';
+import '../../core/localization/search_helpers.dart';
 import '../../core/routes/app_routes.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/category_visual_theme.dart';
@@ -42,7 +43,7 @@ class _CategoryTechniciansScreenState extends State<CategoryTechniciansScreen> {
     });
     try {
       final List<Technician> list = await ApiHomeRepository.instance
-          .fetchProviders(categorySlug: widget.categoryId, limit: 50);
+          .fetchProviders(categorySlug: widget.categoryId, limit: 200);
       if (!mounted) return;
       setState(() {
         _technicians = list;
@@ -67,13 +68,11 @@ class _CategoryTechniciansScreenState extends State<CategoryTechniciansScreen> {
   Widget build(BuildContext context) {
     final CategoryVisualTheme theme =
         CategoryVisualTheme.fromCategoryId(widget.categoryId);
-    final String q = _search.text.trim().toLowerCase();
     final List<Technician> filtered = _technicians
-        .where((Technician t) =>
-            q.isEmpty ||
-            t.name.toLowerCase().contains(q) ||
-            t.area.toLowerCase().contains(q) ||
-            t.profession.toLowerCase().contains(q))
+        .where(
+          (Technician t) =>
+              ArabicSearchHelper.matchesTechnician(t, _search.text),
+        )
         .toList();
 
     return Scaffold(
@@ -188,8 +187,10 @@ class _CategoryTechniciansScreenState extends State<CategoryTechniciansScreen> {
                                     const SizedBox(height: 4),
                                     Text(
                                       AppL10n.isAr
-                                          ? '${AppL10n.tr(theme.singularTitle)} • يبعد ${t.distanceKm.toStringAsFixed(1)} كم'
-                                          : '${theme.singularTitle} • ${t.distanceKm.toStringAsFixed(1)} km away',
+                                          ? '${AppL10n.tr(theme.singularTitle)} • ${AppL10n.tr(t.area)}'
+                                          : '${theme.singularTitle} • ${t.area}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
                                         color: Colors.white70,
                                         fontSize: 13,

@@ -5,6 +5,148 @@ import { Errors } from '../../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../../utils/pagination';
 import { sendSuccess } from '../../utils/response';
 
+function normalizeSearchText(raw: string): string {
+  return raw
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[ؤئ]/g, 'ي')
+    .replace(/[,،]+/g, ' ');
+}
+
+function stripAl(token: string): string {
+  return token.length > 3 && token.startsWith('ال') ? token.slice(2) : token;
+}
+
+function inferSearchScId(rawSearch: string | null): number | null {
+  if (!rawSearch) return null;
+  const s = normalizeSearchText(rawSearch);
+  if (/سباك|plumb|pipe|leak/.test(s)) return 1;
+  if (/كهرب|electr/.test(s)) return 2;
+  if (/نجار|carpen|wood|باب/.test(s)) return 3;
+  if (/نقاش|دهان|تلوين|paint/.test(s)) return 4;
+  if (/تكييف|مكيف|\bac\b|air/.test(s)) return 5;
+  if (/تنظيف|نظاف|clean/.test(s)) return 6;
+  return null;
+}
+
+const NAME_TOKENS_AR: Record<string, string> = {
+  abdelfattah: 'عبدالفتاح عبد الفتاح',
+  abdelrahman: 'عبدالرحمن عبد الرحمن',
+  abdullah: 'عبدالله عبد الله',
+  abubakr: 'ابوبكر ابو بكر',
+  adam: 'ادم',
+  adham: 'ادهم',
+  adel: 'عادل',
+  ahmed: 'احمد',
+  ali: 'علي',
+  amer: 'عامر',
+  ammar: 'عمار',
+  amr: 'عمرو',
+  anas: 'انس',
+  ashmawy: 'عشماوي',
+  ayman: 'ايمن',
+  baraa: 'براء',
+  bassiouny: 'بسيوني',
+  bilal: 'بلال',
+  eldesouky: 'الدسوقي دسوقي',
+  elharby: 'الحربي حربي',
+  elmasry: 'المصري مصري',
+  elsharkawy: 'الشرقاوي شرقاوي',
+  fares: 'فارس',
+  hassan: 'حسن',
+  hazem: 'حازم',
+  hegazy: 'حجازي',
+  hendawy: 'هنداوي',
+  hossam: 'حسام',
+  ibrahim: 'ابراهيم',
+  islam: 'اسلام',
+  karam: 'كرم',
+  kareem: 'كريم',
+  karim: 'كريم',
+  khaled: 'خالد',
+  kirollos: 'كيرلس',
+  mahmoud: 'محمود',
+  marwan: 'مروان',
+  mazen: 'مازن',
+  mina: 'مينا',
+  moamen: 'مومن',
+  moaz: 'معاذ',
+  mohab: 'مهاب',
+  mohamed: 'محمد',
+  mohannad: 'مهند',
+  mostafa: 'مصطفي',
+  nabil: 'نبيل',
+  nour: 'نور',
+  omar: 'عمر',
+  qarny: 'قرني',
+  raafat: 'رافت',
+  ramez: 'رامز',
+  saad: 'سعد',
+  saeed: 'سعيد',
+  sami: 'سامي',
+  sayed: 'سيد',
+  seif: 'سيف',
+  shaker: 'شاكر',
+  sobhy: 'صبحي',
+  tarek: 'طارق',
+  wael: 'وائل',
+  yasser: 'ياسر',
+  yassin: 'ياسين',
+  youssef: 'يوسف',
+  ziad: 'زياد',
+  abuzeid: 'ابوزيد ابو زيد',
+  abuomar: 'ابوعمر ابو عمر',
+};
+
+const SC_ID_SYNONYMS: Record<number, string> = {
+  1: 'plumbing plumber pipe leak اعمال السباكه سباك سباكه مواسير حنفيه خلاط',
+  2: 'electrical electrician كهرباء كهربائي كهربا سلك فيشه بريزه',
+  3: 'carpentry carpenter نجاره نجار خشب باب كالون مفصلات دولاب',
+  4: 'painting painter نقاشه نقاش دهان دهانات تلوين بويه حائط',
+  5: 'ac repair air condition اصلاح مكيفات الهواء تكييف تكييفات مكيف فريون',
+  6: 'cleaning cleaner تنظيف نظافه عامل نظافه غسيل',
+};
+
+function matchesArabicProviderSearch(
+  provider: {
+    full_name: string;
+    sr_bio: string | null;
+    area?: string;
+    primary_service: { sc_id: number; se_name: string } | null;
+  },
+  rawSearch: string
+): boolean {
+  const qWords = normalizeSearchText(rawSearch)
+    .split(/\s+/)
+    .filter(Boolean);
+  if (qWords.length === 0) return true;
+
+  const nameTokens = normalizeSearchText(provider.full_name)
+    .split(/\s+/)
+    .map((p) => NAME_TOKENS_AR[p] ?? '')
+    .filter(Boolean)
+    .join(' ');
+  const scSyns = provider.primary_service ? (SC_ID_SYNONYMS[provider.primary_service.sc_id] ?? '') : '';
+  const areaNorm = normalizeSearchText(provider.area ?? '');
+  const areaSyns = [
+    areaNorm,
+    areaNorm.includes('اسوان') || areaNorm.includes('aswan') ? 'aswan اسوان' : '',
+    areaNorm.includes('بحيره') || areaNorm.includes('beheira') ? 'beheira بحيره' : '',
+    areaNorm.includes('محموديه') || areaNorm.includes('mahmoudeya') ? 'mahmoudeya محموديه' : '',
+    areaNorm.includes('ادفو') ? 'edfu ادفو' : '',
+    areaNorm.includes('كوم امبو') ? 'kom ombo كوم امبو' : '',
+  ].join(' ');
+
+  const haystack = normalizeSearchText(
+    `${provider.full_name} ${nameTokens} ${provider.primary_service?.se_name ?? ''} ${scSyns} ${areaSyns} ${provider.sr_bio ?? ''}`
+  );
+  return qWords.every((w) => haystack.includes(w) || haystack.includes(stripAl(w)));
+}
+
 export function createCatalogRouter(db: DbClient = pool, redis: RedisStore = redisStore): Router {
   const router = Router();
 
@@ -43,10 +185,16 @@ export function createCatalogRouter(db: DbClient = pool, redis: RedisStore = red
 
   router.get('/providers', async (req, res, next) => {
     try {
-      const { page, limit, offset } = parsePagination(req.query as Record<string, unknown>);
+      const { page, limit, offset } = parsePagination(req.query as Record<string, unknown>, 50, 200);
       const scId = req.query.sc_id ? Number(req.query.sc_id) : null;
       const seId = req.query.se_id ? Number(req.query.se_id) : null;
-      const search = req.query.search ? `%${String(req.query.search).trim()}%` : null;
+      const rawSearch = req.query.search ? String(req.query.search).trim() : '';
+      const hasArabicSearch = /[\u0600-\u06FF]/.test(rawSearch);
+      const inferredScId = rawSearch ? inferSearchScId(rawSearch) : null;
+      const effectiveScId = scId ?? inferredScId;
+      const search = rawSearch && !hasArabicSearch && !inferredScId ? `%${rawSearch}%` : null;
+      const sqlLimit = hasArabicSearch ? 300 : limit;
+      const sqlOffset = hasArabicSearch ? 0 : offset;
       const lat = req.query.lat ? Number(req.query.lat) : null;
       const lng = req.query.lng ? Number(req.query.lng) : null;
 
@@ -86,12 +234,12 @@ export function createCatalogRouter(db: DbClient = pool, redis: RedisStore = red
            AND sp.sr_verification_status = 'approved'
            AND ($1::bigint IS NULL OR s.sc_id = $1)
            AND ($2::bigint IS NULL OR ps.se_id = $2)
-           AND ($3::text IS NULL OR (u.u_f_name || ' ' || u.u_l_name) ILIKE $3 OR s.se_name ILIKE $3)
+           AND ($3::text IS NULL OR (u.u_f_name || ' ' || u.u_l_name) ILIKE $3 OR s.se_name ILIKE $3 OR sp.sr_bio ILIKE $3)
          GROUP BY sp.sr_id, u.u_id, ps_primary.prs_id, ps_primary.se_id, ps_primary.se_name, ps_primary.sc_id,
                   ps_primary.prs_price_from, ps_primary.prs_price_to, ps_primary.se_pricing_type
          ORDER BY sp.sr_avg_rating DESC, sp.sr_total_com_jobs DESC
          LIMIT $4 OFFSET $5`,
-        [scId, seId, search, limit, offset]
+        [effectiveScId, seId, search, sqlLimit, sqlOffset]
       );
 
       const countRes = await db.query<{ total: string }>(
@@ -104,41 +252,62 @@ export function createCatalogRouter(db: DbClient = pool, redis: RedisStore = red
            AND sp.sr_verification_status = 'approved'
            AND ($1::bigint IS NULL OR s.sc_id = $1)
            AND ($2::bigint IS NULL OR ps.se_id = $2)
-           AND ($3::text IS NULL OR (u.u_f_name || ' ' || u.u_l_name) ILIKE $3 OR s.se_name ILIKE $3)`,
-        [scId, seId, search]
+           AND ($3::text IS NULL OR (u.u_f_name || ' ' || u.u_l_name) ILIKE $3 OR s.se_name ILIKE $3 OR sp.sr_bio ILIKE $3)`,
+        [effectiveScId, seId, search]
       );
 
-      const enriched = rows.map((row) => ({
-        sr_id: Number(row.sr_id),
-        u_id: Number(row.u_id),
-        full_name: `${row.u_f_name} ${row.u_l_name}`.trim(),
-        u_profile_image: row.u_profile_image,
-        sr_bio: row.sr_bio,
-        sr_years_of_ex: Number(row.sr_years_of_ex),
-        sr_avg_rating: Number(row.sr_avg_rating),
-        sr_total_com_jobs: Number(row.sr_total_com_jobs ?? 0),
-        total_reviews: Number(row.total_reviews ?? 0),
-        sr_is_online: Boolean(row.sr_is_online),
-        sr_verification_status: row.sr_verification_status,
-        primary_service: row.primary_prs_id
-          ? {
-              prs_id: Number(row.primary_prs_id),
-              se_id: Number(row.primary_se_id),
-              sc_id: Number(row.primary_sc_id),
-              se_name: row.primary_se_name,
-              prs_price_from: Number(row.primary_price_from),
-              prs_price_to: row.primary_price_to != null ? Number(row.primary_price_to) : null,
-              se_pricing_type: row.primary_pricing_type,
-            }
-          : null,
-        distance_km: distanceMap.get(String(row.sr_id)) ?? null,
-      }));
+      const enriched = await Promise.all(
+        rows.map(async (row) => {
+          let areaLabel: string | undefined;
+          try {
+            const wa = await redis.hGetAll(`provider:work_area:${row.sr_id}`);
+            const parts = [wa.governorate, wa.city, wa.area].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+            if (parts.length > 0) areaLabel = parts.join('، ');
+          } catch {
+            // Ignore Redis lookup error
+          }
+          return {
+            sr_id: Number(row.sr_id),
+            u_id: Number(row.u_id),
+            full_name: `${row.u_f_name} ${row.u_l_name}`.trim(),
+            u_profile_image: row.u_profile_image,
+            sr_bio: row.sr_bio,
+            area: areaLabel,
+            sr_years_of_ex: Number(row.sr_years_of_ex),
+            sr_avg_rating: Number(row.sr_avg_rating),
+            sr_total_com_jobs: Number(row.sr_total_com_jobs ?? 0),
+            total_reviews: Number(row.total_reviews ?? 0),
+            sr_is_online: Boolean(row.sr_is_online),
+            sr_verification_status: row.sr_verification_status,
+            primary_service: row.primary_prs_id
+              ? {
+                  prs_id: Number(row.primary_prs_id),
+                  se_id: Number(row.primary_se_id),
+                  sc_id: Number(row.primary_sc_id),
+                  se_name: row.primary_se_name,
+                  prs_price_from: Number(row.primary_price_from),
+                  prs_price_to: row.primary_price_to != null ? Number(row.primary_price_to) : null,
+                  se_pricing_type: row.primary_pricing_type,
+                }
+              : null,
+            distance_km: distanceMap.get(String(row.sr_id)) ?? null,
+          };
+        })
+      );
 
-      if (req.query.sort === 'nearest' && distanceMap.size > 0) {
-        enriched.sort((a, b) => (a.distance_km ?? 9999) - (b.distance_km ?? 9999));
+      let filteredEnriched = enriched;
+      let totalCount = Number(countRes.rows[0]?.total ?? 0);
+      if (hasArabicSearch && rawSearch) {
+        filteredEnriched = enriched.filter((item) => matchesArabicProviderSearch(item, rawSearch));
+        totalCount = filteredEnriched.length;
+        filteredEnriched = filteredEnriched.slice(offset, offset + limit);
       }
 
-      sendSuccess(res, enriched, 'Providers retrieved', 200, buildPaginationMeta(page, limit, Number(countRes.rows[0]?.total ?? 0)));
+      if (req.query.sort === 'nearest' && distanceMap.size > 0) {
+        filteredEnriched.sort((a, b) => (a.distance_km ?? 9999) - (b.distance_km ?? 9999));
+      }
+
+      sendSuccess(res, filteredEnriched, 'Providers retrieved', 200, buildPaginationMeta(page, limit, totalCount));
     } catch (err) {
       next(err);
     }

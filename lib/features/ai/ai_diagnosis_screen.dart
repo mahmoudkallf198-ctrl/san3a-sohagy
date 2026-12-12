@@ -10,7 +10,9 @@ import '../../data/models/service_item.dart';
 import '../../data/repositories/ai_repository.dart';
 import '../../state/account_controller.dart';
 
-/// Interactive AI Problem Diagnosis, Cost Estimator, and Smart Technician Recommender.
+/// Interactive AI Duration & Price Estimator and Smart Technician Recommender,
+/// aligned with the deployment catalog (`duration_model.joblib` + `job_catalog.csv`)
+/// and scoped strictly to the 6 specialties available in San3a.
 class AiDiagnosisScreen extends StatefulWidget {
   const AiDiagnosisScreen({super.key, this.initialProblem});
 
@@ -21,78 +23,167 @@ class AiDiagnosisScreen extends StatefulWidget {
 }
 
 class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
-  final TextEditingController _problemCtrl = TextEditingController();
   final TextEditingController _areaCtrl = TextEditingController();
+
+  List<AiServiceCatalogItem> _catalog = _defaultCatalog;
+  String _selectedServiceType = 'plumbing';
+  String? _selectedTaskKey = 'leaking_faucet';
+  String? _userCity;
+  String? _userArea;
+
   bool _loading = false;
   String? _error;
   AiDiagnosisResult? _result;
 
-  static const List<Map<String, String>> _samplePrompts = <Map<String, String>>[
-    <String, String>{
-      'en': 'Kitchen sink pipe is leaking water fast',
-      'ar': 'في تسريب مية جامد من ماسورة حوض المطبخ',
-    },
-    <String, String>{
-      'en': 'AC is running but not cooling the room',
-      'ar': 'التكييف شغال بس مش بيسقع الأوضة خالص',
-    },
-    <String, String>{
-      'en': 'Power outlet tripped breaker with a spark',
-      'ar': 'فيشة الكهرباء عملت قفلة وشرارة وفصلت الأوتوماتيك',
-    },
-    <String, String>{
-      'en': 'Bedroom wooden door lock is jammed',
-      'ar': 'كالون باب الأوضة معلق والمفتاح مش بيلف',
-    },
+  static const List<AiServiceCatalogItem> _defaultCatalog =
+      <AiServiceCatalogItem>[
+    AiServiceCatalogItem(
+      serviceType: 'plumbing',
+      scId: 1,
+      seId: 1,
+      nameEn: 'Plumbing',
+      nameAr: 'سباكة',
+      hourlyRateEgp: 160.0,
+      tasks: <AiCatalogTask>[
+        AiCatalogTask(jobSubcategory: 'leaking_faucet', jobSubcategoryAr: 'إصلاح تسريب حنفية', minDurationMinutes: 30, typicalDurationMinutes: 45, maxDurationMinutes: 60, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'replace_faucet', jobSubcategoryAr: 'تغيير حنفية', minDurationMinutes: 60, typicalDurationMinutes: 90, maxDurationMinutes: 120, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'unclog_sink', jobSubcategoryAr: 'تسليك حوض أو صرف', minDurationMinutes: 30, typicalDurationMinutes: 60, maxDurationMinutes: 90, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'leaking_pipe', jobSubcategoryAr: 'إصلاح تسريب ماسورة ظاهرة', minDurationMinutes: 60, typicalDurationMinutes: 120, maxDurationMinutes: 180, estimateBasis: 'benchmark'),
+      ],
+    ),
+    AiServiceCatalogItem(
+      serviceType: 'electrical',
+      scId: 2,
+      seId: 2,
+      nameEn: 'Electrical',
+      nameAr: 'كهرباء',
+      hourlyRateEgp: 160.0,
+      tasks: <AiCatalogTask>[
+        AiCatalogTask(jobSubcategory: 'replace_outlet', jobSubcategoryAr: 'تغيير بريزة', minDurationMinutes: 20, typicalDurationMinutes: 40, maxDurationMinutes: 60, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'install_light', jobSubcategoryAr: 'تركيب نجفة أو وحدة إضاءة', minDurationMinutes: 30, typicalDurationMinutes: 60, maxDurationMinutes: 90, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'breaker_repair', jobSubcategoryAr: 'تغيير قاطع كهرباء', minDurationMinutes: 60, typicalDurationMinutes: 90, maxDurationMinutes: 120, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'short_circuit', jobSubcategoryAr: 'تشخيص وإصلاح قفلة كهرباء', minDurationMinutes: 60, typicalDurationMinutes: 120, maxDurationMinutes: 240, estimateBasis: 'benchmark'),
+      ],
+    ),
+    AiServiceCatalogItem(
+      serviceType: 'carpentry',
+      scId: 3,
+      seId: 4,
+      nameEn: 'Carpentry',
+      nameAr: 'نجارة',
+      hourlyRateEgp: 158.33,
+      tasks: <AiCatalogTask>[
+        AiCatalogTask(jobSubcategory: 'door_adjust', jobSubcategoryAr: 'ضبط باب بيحك أو لا يغلق', minDurationMinutes: 30, typicalDurationMinutes: 60, maxDurationMinutes: 90, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'replace_door_handle', jobSubcategoryAr: 'تغيير مقبض باب', minDurationMinutes: 20, typicalDurationMinutes: 30, maxDurationMinutes: 45, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'cabinet_hinge', jobSubcategoryAr: 'ضبط أو تغيير مفصلات دولاب', minDurationMinutes: 20, typicalDurationMinutes: 40, maxDurationMinutes: 60, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'cabinet_repair', jobSubcategoryAr: 'إصلاح درج أو ضلفة دولاب', minDurationMinutes: 45, typicalDurationMinutes: 90, maxDurationMinutes: 180, estimateBasis: 'benchmark'),
+      ],
+    ),
+    AiServiceCatalogItem(
+      serviceType: 'painting',
+      scId: 4,
+      seId: 5,
+      nameEn: 'Painting',
+      nameAr: 'نقاشة ودهانات',
+      hourlyRateEgp: 65.63,
+      tasks: <AiCatalogTask>[
+        AiCatalogTask(jobSubcategory: 'paint_one_wall', jobSubcategoryAr: 'دهان حائط واحد', minDurationMinutes: 60, typicalDurationMinutes: 90, maxDurationMinutes: 120, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'paint_small_room', jobSubcategoryAr: 'دهان غرفة صغيرة', minDurationMinutes: 240, typicalDurationMinutes: 360, maxDurationMinutes: 480, estimateBasis: 'benchmark'),
+        AiCatalogTask(jobSubcategory: 'wall_crack_repair', jobSubcategoryAr: 'معالجة شروخ بسيطة', minDurationMinutes: 60, typicalDurationMinutes: 120, maxDurationMinutes: 180, estimateBasis: 'benchmark'),
+      ],
+    ),
+    AiServiceCatalogItem(
+      serviceType: 'ac_repair',
+      scId: 5,
+      seId: 6,
+      nameEn: 'AC Repair',
+      nameAr: 'صيانة وتصليح تكييفات',
+      hourlyRateEgp: 141.67,
+      tasks: <AiCatalogTask>[
+        AiCatalogTask(jobSubcategory: 'ac_cleaning', jobSubcategoryAr: 'تنظيف تكييف سبليت', minDurationMinutes: 60, typicalDurationMinutes: 90, maxDurationMinutes: 120, estimateBasis: 'provisional'),
+        AiCatalogTask(jobSubcategory: 'ac_weak_cooling', jobSubcategoryAr: 'تشخيص ضعف التبريد', minDurationMinutes: 45, typicalDurationMinutes: 90, maxDurationMinutes: 150, estimateBasis: 'provisional'),
+        AiCatalogTask(jobSubcategory: 'ac_refrigerant_charge', jobSubcategoryAr: 'شحن فريون بعد الكشف والإصلاح', minDurationMinutes: 60, typicalDurationMinutes: 90, maxDurationMinutes: 150, estimateBasis: 'provisional'),
+      ],
+    ),
+    AiServiceCatalogItem(
+      serviceType: 'cleaning',
+      scId: 6,
+      seId: 7,
+      nameEn: 'Cleaning',
+      nameAr: 'تنظيف',
+      hourlyRateEgp: 81.25,
+      tasks: <AiCatalogTask>[
+        AiCatalogTask(jobSubcategory: 'small_apartment', jobSubcategoryAr: 'تنظيف شقة صغيرة', minDurationMinutes: 120, typicalDurationMinutes: 180, maxDurationMinutes: 240, estimateBasis: 'provisional'),
+        AiCatalogTask(jobSubcategory: 'kitchen_deep_clean', jobSubcategoryAr: 'تنظيف عميق للمطبخ', minDurationMinutes: 90, typicalDurationMinutes: 150, maxDurationMinutes: 240, estimateBasis: 'provisional'),
+        AiCatalogTask(jobSubcategory: 'post_maintenance_clean', jobSubcategoryAr: 'تنظيف بعد أعمال صيانة', minDurationMinutes: 90, typicalDurationMinutes: 180, maxDurationMinutes: 300, estimateBasis: 'provisional'),
+      ],
+    ),
   ];
 
   @override
   void initState() {
     super.initState();
-    if (widget.initialProblem != null &&
-        widget.initialProblem!.trim().isNotEmpty) {
-      _problemCtrl.text = widget.initialProblem!.trim();
-    }
     final addrs = AccountController.instance.addresses;
     if (addrs.isNotEmpty) {
+      _userCity = addrs.first.city;
+      _userArea = addrs.first.area;
       _areaCtrl.text = addrs.first.area.isNotEmpty
           ? addrs.first.area
           : addrs.first.city;
+    }
+    _loadCatalog();
+  }
+
+  Future<void> _loadCatalog() async {
+    try {
+      final List<AiServiceCatalogItem> items =
+          await ApiAiRepository.instance.fetchCatalog();
+      if (!mounted || items.isEmpty) return;
+      setState(() {
+        _catalog = items;
+        final AiServiceCatalogItem current = _selectedSpecialtyItem;
+        if (current.tasks.isNotEmpty &&
+            !current.tasks.any((t) => t.jobSubcategory == _selectedTaskKey)) {
+          _selectedTaskKey = current.tasks.first.jobSubcategory;
+        }
+      });
+    } catch (_) {
+      // Keep built-in 6-specialty fallback catalog cleanly
     }
   }
 
   @override
   void dispose() {
-    _problemCtrl.dispose();
     _areaCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _analyze() async {
-    final String text = _problemCtrl.text.trim();
-    if (text.length < 3) {
-      setState(() {
-        _error = AppL10n.pick(
-          'Please describe your home issue first.',
-          'من فضلك اكتب وصف المشكلة أولاً.',
-        );
-      });
-      return;
+  AiServiceCatalogItem get _selectedSpecialtyItem {
+    for (final AiServiceCatalogItem item in _catalog) {
+      if (item.serviceType == _selectedServiceType) return item;
     }
+    return _catalog.first;
+  }
 
+  Future<void> _analyze() async {
     FocusScope.of(context).unfocus();
     setState(() {
       _loading = true;
       _error = null;
     });
 
+    final String locInput = _areaCtrl.text.trim();
+    final bool usingSavedArea = locInput.isEmpty ||
+        locInput == (_userArea ?? '') ||
+        locInput == (_userCity ?? '');
     try {
       final AiDiagnosisResult res = await ApiAiRepository.instance.diagnose(
-        problemText: text,
-        governorate: _areaCtrl.text.trim().isNotEmpty
-            ? _areaCtrl.text.trim()
-            : 'Beheira',
-        area: _areaCtrl.text.trim().isNotEmpty ? _areaCtrl.text.trim() : null,
+        serviceType: _selectedServiceType,
+        jobSubcategory: _selectedTaskKey,
+        complexityLevel: 'medium',
+        governorate: locInput.isNotEmpty ? locInput : (_userArea ?? 'Beheira'),
+        city: usingSavedArea ? _userCity : locInput,
+        area: locInput.isNotEmpty ? locInput : _userArea,
         topK: 5,
       );
       if (!mounted) return;
@@ -169,12 +260,12 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
                     Expanded(
                       child: Text(
                         AppL10n.pick(
-                          'AI Diagnosis & Smart Quote',
-                          'التشخيص الذكي وتقدير السعر',
+                          'AI Duration, Quote & Craftsmen',
+                          'تقدير المدة والسعر وترشيح الصنايعية',
                         ),
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 18,
+                          fontSize: 17.5,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -189,8 +280,6 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       _buildInputCard(isAr),
-                      const SizedBox(height: 14),
-                      _buildQuickChips(isAr),
                       if (_error != null) ...<Widget>[
                         const SizedBox(height: 14),
                         Container(
@@ -231,6 +320,9 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
   }
 
   Widget _buildInputCard(bool isAr) {
+    final AiServiceCatalogItem selectedSpec = _selectedSpecialtyItem;
+    final List<AiCatalogTask> tasks = selectedSpec.tasks;
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -242,44 +334,93 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Text(
-            AppL10n.pick(
-              'Describe your problem in Arabic or English',
-              'اوصف المشكلة اللي عندك بالعامية أو الإنجليزي',
-            ),
+            AppL10n.pick('1. Craft Specialty', '١. التخصص المطلوب'),
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 15,
+              fontSize: 14.5,
               fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _problemCtrl,
-            maxLines: 3,
-            style: const TextStyle(color: Colors.white, fontSize: 14.5),
-            decoration: InputDecoration(
-              hintText: AppL10n.pick(
-                'e.g. Water is leaking under the kitchen sink...',
-                'مثال: حنفية المطبخ بتسرب مية وفيها تنقيط مستمر...',
-              ),
-              hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.45)),
-              filled: true,
-              fillColor: const Color(0xFF0A241E),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: const BorderSide(color: AppColors.emeraldBorder),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: const BorderSide(color: AppColors.emeraldBorder),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: const BorderSide(color: AppColors.primary),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _catalog.map((AiServiceCatalogItem item) {
+              final bool active = _selectedServiceType == item.serviceType;
+              return ChoiceChip(
+                label: Text(item.label(isArabic: isAr)),
+                selected: active,
+                selectedColor: AppColors.primary,
+                backgroundColor: const Color(0xFF0A241E),
+                side: const BorderSide(color: AppColors.emeraldBorder),
+                labelStyle: TextStyle(
+                  color: active ? const Color(0xFF052E20) : Colors.white,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12.5,
+                ),
+                onSelected: (_) {
+                  setState(() {
+                    _selectedServiceType = item.serviceType;
+                    _selectedTaskKey = item.tasks.isNotEmpty
+                        ? item.tasks.first.jobSubcategory
+                        : null;
+                  });
+                },
+              );
+            }).toList(),
+          ),
+          if (tasks.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 14),
+            Text(
+              AppL10n.pick('2. Specific Job Type', '٢. نوع الشغلانة'),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
               ),
             ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0A241E),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.emeraldBorder),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String?>(
+                  value: tasks.any((t) => t.jobSubcategory == _selectedTaskKey)
+                      ? _selectedTaskKey
+                      : tasks.first.jobSubcategory,
+                  isExpanded: true,
+                  dropdownColor: const Color(0xFF0A241E),
+                  iconEnabledColor: AppColors.primary,
+                  style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                  items: tasks
+                      .map(
+                        (AiCatalogTask t) => DropdownMenuItem<String?>(
+                          value: t.jobSubcategory,
+                          child: Text(t.label(isArabic: isAr)),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (String? val) {
+                    setState(() => _selectedTaskKey = val);
+                  },
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Text(
+            AppL10n.pick('3. Location', '٣. المنطقة / المحافظة'),
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+            ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           TextField(
             controller: _areaCtrl,
             style: const TextStyle(color: Colors.white, fontSize: 13.5),
@@ -308,7 +449,7 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           SizedBox(
             height: 48,
             child: ElevatedButton.icon(
@@ -332,13 +473,13 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
                   : const Icon(Icons.auto_awesome_rounded, size: 20),
               label: Text(
                 _loading
-                    ? AppL10n.pick('Analyzing...', 'جاري التحليل...')
+                    ? AppL10n.pick('Estimating...', 'جاري التقدير...')
                     : AppL10n.pick(
-                        'Diagnose & Estimate Price',
-                        'تشخيص وحساب التكلفة',
+                        'Estimate Duration, Price & Craftsmen',
+                        'قدّر المدة والسعر ورشّح صنايعية',
                       ),
                 style: const TextStyle(
-                  fontSize: 15,
+                  fontSize: 14.5,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -349,43 +490,19 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
     );
   }
 
-  Widget _buildQuickChips(bool isAr) {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: _samplePrompts.map((Map<String, String> item) {
-        final String label = isAr ? item['ar']! : item['en']!;
-        return ActionChip(
-          backgroundColor: const Color(0xFF10342A),
-          side: const BorderSide(color: AppColors.emeraldBorder),
-          label: Text(
-            label,
-            style: const TextStyle(color: Colors.white, fontSize: 12),
-          ),
-          onPressed: () {
-            _problemCtrl.text = label;
-            _analyze();
-          },
-        );
-      }).toList(),
-    );
-  }
-
   Widget _buildDiagnosisCard(AiDiagnosisResult res, bool isAr) {
     final String craft = isAr ? res.serviceNameAr : res.serviceNameEn;
+    final String? taskName = isAr
+        ? res.jobSubcategoryAr
+        : res.jobSubcategory?.replaceAll('_', ' ');
     final String advice = isAr ? res.adviceAr : res.adviceEn;
-    final int confPct = (res.confidence * 100).round();
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppColors.emeraldCard,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: res.isUrgent
-              ? Colors.orangeAccent.withValues(alpha: 0.7)
-              : AppColors.primary.withValues(alpha: 0.5),
-        ),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.5)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -408,42 +525,24 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  '$confPct% ${AppL10n.pick('Match', 'تطابق')}',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                ),
-              ),
-              if (res.isUrgent) ...<Widget>[
-                const Spacer(),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.orangeAccent.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
+              if (taskName != null && taskName.isNotEmpty) ...<Widget>[
+                const SizedBox(width: 8),
+                Expanded(
                   child: Text(
-                    AppL10n.pick('Urgent', 'طوارئ'),
+                    taskName,
                     style: const TextStyle(
-                      color: Colors.orangeAccent,
+                      color: Colors.white,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w700,
-                      fontSize: 12,
                     ),
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],
             ],
           ),
           if (advice.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -487,7 +586,7 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: <Widget>[
               Text(
-                AppL10n.pick('AI Cost Estimate', 'التكلفة التقديرية'),
+                AppL10n.pick('AI Price & Duration Estimate', 'تقدير الوقت والتكلفة'),
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 15.5,
@@ -495,10 +594,10 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
                 ),
               ),
               Text(
-                q.rangeLabel(isArabic: isAr),
+                '${q.recommendedFeeInt} ${AppL10n.pick('EGP', 'ج.م')}',
                 style: const TextStyle(
                   color: AppColors.primary,
-                  fontSize: 17,
+                  fontSize: 18,
                   fontWeight: FontWeight.w900,
                 ),
               ),
@@ -507,17 +606,32 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
           const SizedBox(height: 10),
           _kvRow(
             AppL10n.pick('Expected Duration', 'المدة المتوقعة'),
-            '${q.hoursLow.toStringAsFixed(1)} - ${q.hoursHigh.toStringAsFixed(1)} ${AppL10n.pick('hrs', 'ساعة')}',
+            q.durationLabel(isArabic: isAr),
           ),
           const SizedBox(height: 6),
           _kvRow(
-            AppL10n.pick('Craftsman Labor', 'تكلفة المصنعية'),
+            AppL10n.pick('Duration Range (10–90%)', 'مدى الوقت المتوقع'),
+            q.durationRangeLabel(isArabic: isAr),
+          ),
+          const SizedBox(height: 6),
+          _kvRow(
+            AppL10n.pick('Hourly Rate', 'سعر الساعة'),
+            '${q.hourlyRateEgp.toStringAsFixed(0)} ${AppL10n.pick('EGP/hr', 'ج.م/ساعة')}',
+          ),
+          const SizedBox(height: 6),
+          _kvRow(
+            AppL10n.pick('Craftsman Labor', 'أجر العمل (المصنعية)'),
             '${q.laborEgp.round()} ${AppL10n.pick('EGP', 'ج.م')}',
           ),
           const SizedBox(height: 6),
           _kvRow(
-            AppL10n.pick('Platform Fee (15%)', 'رسوم المنصة (١٥٪)'),
+            AppL10n.pick('Platform Fee (15%)', 'عمولة المنصة (١٥٪)'),
             '${q.commissionEgp.round()} ${AppL10n.pick('EGP', 'ج.م')}',
+          ),
+          const SizedBox(height: 6),
+          _kvRow(
+            AppL10n.pick('Expected Price Range', 'مدى السعر المتوقع'),
+            q.rangeLabel(isArabic: isAr),
           ),
           const SizedBox(height: 14),
           SizedBox(
@@ -556,12 +670,16 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
             fontSize: 13,
           ),
         ),
-        Text(
-          value,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 13.5,
-            fontWeight: FontWeight.w700,
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            value,
+            textAlign: TextAlign.end,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
       ],
@@ -594,7 +712,7 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
             ),
             child: Text(
               AppL10n.pick(
-                'No matching craftsmen found in this category yet. Submit an open request and nearby providers will send offers.',
+                'No matching craftsmen found in this specialty yet. Submit an open request and nearby providers will send offers.',
                 'لا يوجد صنايعية متاحون حالياً لهذا التخصص، يمكنك إرسال طلب عام لاستقبال عروض الأسعار.',
               ),
               style: const TextStyle(color: Colors.white70, fontSize: 13),
@@ -653,7 +771,7 @@ class _AiDiagnosisScreenState extends State<AiDiagnosisScreen> {
                                 borderRadius: BorderRadius.circular(999),
                               ),
                               child: Text(
-                                '${tech.matchPercent}% ${AppL10n.pick('Fit', 'ملاءمة')}',
+                                '${tech.matchPercent}% ${AppL10n.pick('Fit', 'تطابق')}',
                                 style: const TextStyle(
                                   color: AppColors.primary,
                                   fontSize: 11,

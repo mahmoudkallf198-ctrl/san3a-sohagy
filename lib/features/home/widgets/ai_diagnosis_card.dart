@@ -59,8 +59,8 @@ class AiDiagnosisCard extends StatelessWidget {
                   const SizedBox(height: 3),
                   Text(
                     AppL10n.pick(
-                      'Describe your issue to match the right craft, cost & top craftsman.',
-                      'اوصف مشكلتك عشان نحددلك التخصص والتكلفة وأفضل صنايعي.',
+                      'Select your specialty and job type to estimate duration, price & top craftsmen.',
+                      'اختار التخصص ونوع الشغلانة عشان نقدرلك المدة والسعر ونرشحلك أفضل صنايعي.',
                     ),
                     style: TextStyle(
                       color: Colors.white.withValues(alpha: 0.72),

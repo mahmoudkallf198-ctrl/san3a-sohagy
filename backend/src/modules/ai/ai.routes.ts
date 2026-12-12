@@ -7,12 +7,16 @@ import { validateBody } from '../../middleware/validate.middleware';
 import { sendSuccess } from '../../utils/response';
 import { AI_SERVICE_CATALOG, AiService } from './ai.service';
 
+const complexityEnum = z.enum(['simple', 'medium', 'hard']);
+
 const quoteSchema = z
   .object({
     service_type: z.string().trim().min(2).max(80).optional().nullable(),
     se_id: z.coerce.number().int().positive().optional().nullable(),
     sc_id: z.coerce.number().int().positive().optional().nullable(),
     service_name: z.string().trim().min(2).max(120).optional().nullable(),
+    job_subcategory: z.string().trim().min(2).max(100).optional().nullable(),
+    complexity_level: complexityEnum.optional().nullable(),
     day_of_week: z.string().trim().max(20).optional(),
     time_of_day: z.string().trim().max(20).optional(),
     weather_condition: z.string().trim().max(20).optional(),
@@ -27,6 +31,8 @@ const recommendSchema = z
     se_id: z.coerce.number().int().positive().optional().nullable(),
     sc_id: z.coerce.number().int().positive().optional().nullable(),
     service_name: z.string().trim().min(2).max(120).optional().nullable(),
+    job_subcategory: z.string().trim().min(2).max(100).optional().nullable(),
+    complexity_level: complexityEnum.optional().nullable(),
     governorate: z.string().trim().max(100).optional().nullable(),
     city: z.string().trim().max(100).optional().nullable(),
     area: z.string().trim().max(100).optional().nullable(),
@@ -37,7 +43,13 @@ const recommendSchema = z
 
 const diagnoseSchema = z
   .object({
-    problem_text: z.string().trim().min(3).max(2000),
+    problem_text: z.string().trim().max(2000).optional().default(''),
+    service_type: z.string().trim().min(2).max(80).optional().nullable(),
+    se_id: z.coerce.number().int().positive().optional().nullable(),
+    sc_id: z.coerce.number().int().positive().optional().nullable(),
+    job_subcategory: z.string().trim().min(2).max(100).optional().nullable(),
+    complexity_level: complexityEnum.optional().nullable(),
+    complexity_factor: z.coerce.number().min(0.5).max(3.0).optional().nullable(),
     governorate: z.string().trim().max(100).optional().nullable(),
     city: z.string().trim().max(100).optional().nullable(),
     area: z.string().trim().max(100).optional().nullable(),
@@ -46,7 +58,11 @@ const diagnoseSchema = z
     weather_condition: z.string().trim().max(20).optional(),
     top_k: z.coerce.number().int().min(1).max(10).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (d) => d.problem_text.trim().length >= 3 || Boolean(d.service_type || d.se_id || d.sc_id),
+    { message: 'Provide problem_text (min 3 chars) or select a service_type' }
+  );
 
 function attachOptionalUser(req: Request, _res: Response, next: NextFunction): void {
   const header = req.headers.authorization;
@@ -73,19 +89,27 @@ export function createAiRouter(db: DbClient = pool, redis: RedisStore = redisSto
     }
   });
 
+  const formatCatalog = () =>
+    AI_SERVICE_CATALOG.map((s) => ({
+      service_type: s.serviceType,
+      sc_id: s.scId,
+      se_id: s.seId,
+      name_en: s.nameEn,
+      name_ar: s.nameAr,
+      hourly_rate_egp: s.hourlyRateEgp,
+      ml_duration_minutes: s.mlMinutes,
+      range_low_minutes: s.rangeLowMinutes,
+      range_high_minutes: s.rangeHighMinutes,
+      provisional: s.provisional,
+      tasks: s.tasks,
+    }));
+
   router.get('/ai/services', (_req, res) => {
-    sendSuccess(
-      res,
-      AI_SERVICE_CATALOG.map((s) => ({
-        service_type: s.serviceType,
-        sc_id: s.scId,
-        se_id: s.seId,
-        name_en: s.nameEn,
-        name_ar: s.nameAr,
-        hourly_rate_egp: s.hourlyRateEgp,
-        provisional: s.provisional,
-      }))
-    );
+    sendSuccess(res, formatCatalog());
+  });
+
+  router.get('/ai/catalog', (_req, res) => {
+    sendSuccess(res, formatCatalog());
   });
 
   const handleQuote = async (req: Request, res: Response, next: NextFunction) => {

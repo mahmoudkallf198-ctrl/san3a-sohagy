@@ -12,7 +12,7 @@ const envSchema = z.object({
   USE_IN_MEMORY_REDIS: z
     .string()
     .optional()
-    .transform((v) => (v !== undefined ? v === 'true' : process.env.VERCEL === '1')),
+    .transform((v) => v === 'true'),
   AUTO_MIGRATE_DB: z
     .string()
     .optional()
@@ -27,9 +27,7 @@ const envSchema = z.object({
   OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
   OTP_DEV_FIXED_CODE: z.string().optional().default(''),
   STORAGE_DRIVER: z.enum(['local']).default('local'),
-  STORAGE_LOCAL_DIR: z
-    .string()
-    .default(process.env.VERCEL === '1' ? '/tmp/san3a-storage' : './storage'),
+  STORAGE_LOCAL_DIR: z.string().default('./storage'),
   MAX_UPLOAD_SIZE_BYTES: z.coerce.number().int().positive().default(10 * 1024 * 1024),
   PAYMENT_GATEWAY: z.enum(['sandbox']).default('sandbox'),
   PAYMENT_WEBHOOK_SECRET: z.string().min(8).default('dev_webhook_hmac_secret'),
@@ -47,10 +45,23 @@ const envSchema = z.object({
   SMTP_USER: z.string().optional().default(''),
   SMTP_PASS: z.string().optional().default(''),
   SMTP_FROM: z.string().optional().default('San3a App <no-reply@san3a.app>'),
-  AUTO_VERIFY_ON_REGISTER: z
+  WHATSAPP_PROVIDER: z
+    .enum(['auto', 'meta', 'twilio', 'webhook', 'disabled'])
+    .default('auto'),
+  WHATSAPP_ACCESS_TOKEN: z.string().optional().default(''),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().optional().default(''),
+  WHATSAPP_API_VERSION: z.string().default('v21.0'),
+  WHATSAPP_TEMPLATE_NAME: z.string().optional().default(''),
+  WHATSAPP_TEMPLATE_LANG: z.string().default('ar'),
+  TWILIO_ACCOUNT_SID: z.string().optional().default(''),
+  TWILIO_AUTH_TOKEN: z.string().optional().default(''),
+  TWILIO_WHATSAPP_FROM: z.string().optional().default(''),
+  WHATSAPP_WEBHOOK_URL: z.string().optional().default(''),
+  WHATSAPP_WEBHOOK_TOKEN: z.string().optional().default(''),
+  WHATSAPP_SEND_CONFIRMATION: z
     .string()
     .optional()
-    .transform((v) => (v !== undefined ? v === 'true' : process.env.VERCEL === '1')),
+    .transform((v) => v !== 'false'),
 });
 
 const parsed = envSchema.safeParse(process.env);

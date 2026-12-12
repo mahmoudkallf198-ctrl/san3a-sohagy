@@ -76,12 +76,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
       String otpTarget = _phone.text.trim().isNotEmpty
           ? _phone.text.trim()
           : _email.text.trim();
+      String? otpChannel;
+      String? displayContact;
       UserRole registeredRole = widget.role;
 
       final AuthRepository repo = _repo;
       if (repo is ApiAuthRepository) {
         final RegisterResult res = await repo.registerWithOtp(req);
         otpTarget = res.otpTarget;
+        otpChannel = res.otpChannel;
+        displayContact = res.otpDestination;
         registeredRole = res.role;
       } else {
         final AppUser user = await repo.register(req);
@@ -96,6 +100,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
           'contact': otpTarget,
           'role': registeredRole,
           'isReset': false,
+          if (otpChannel != null) 'otpChannel': otpChannel,
+          if (displayContact != null) 'displayContact': displayContact,
         },
       );
     } on AuthException catch (e) {

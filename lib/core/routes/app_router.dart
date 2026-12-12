@@ -112,16 +112,26 @@ abstract final class AppRouter {
         String contact = '+20 10 1234 5678';
         UserRole role = UserRole.customer;
         bool isReset = false;
+        String? otpChannel;
+        String? displayContact;
         if (args is Map<String, Object?>) {
           if (args['contact'] is String) contact = args['contact']! as String;
           if (args['role'] is UserRole) role = args['role']! as UserRole;
           if (args['isReset'] is bool) isReset = args['isReset']! as bool;
+          if (args['otpChannel'] is String) {
+            otpChannel = args['otpChannel']! as String;
+          }
+          if (args['displayContact'] is String) {
+            displayContact = args['displayContact']! as String;
+          }
         }
         return _slide(
           OtpVerificationScreen(
             contact: contact,
             role: role,
             isReset: isReset,
+            otpChannel: otpChannel,
+            displayContact: displayContact,
           ),
           settings,
         );

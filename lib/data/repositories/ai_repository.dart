@@ -6,13 +6,21 @@ class ApiAiRepository {
 
   static final ApiAiRepository instance = ApiAiRepository._();
 
+  Future<List<AiServiceCatalogItem>> fetchCatalog() async {
+    final dynamic resp = await ApiClient.instance.get('/ai/services');
+    final List<Map<String, dynamic>> rows = ApiClient.extractList(resp);
+    return rows.map(AiServiceCatalogItem.fromJson).toList();
+  }
+
   Future<AiQuote> getQuote({
     String? serviceType,
     int? seId,
     int? scId,
     String? serviceName,
+    String? jobSubcategory,
+    String complexityLevel = 'medium',
     String pricingType = 'fixed',
-    double complexityFactor = 1.0,
+    double? complexityFactor,
   }) async {
     final Map<String, dynamic> body = <String, dynamic>{
       if (serviceType != null && serviceType.isNotEmpty)
@@ -21,8 +29,11 @@ class ApiAiRepository {
       if (scId != null) 'sc_id': scId,
       if (serviceName != null && serviceName.isNotEmpty)
         'service_name': serviceName,
+      if (jobSubcategory != null && jobSubcategory.isNotEmpty)
+        'job_subcategory': jobSubcategory,
+      'complexity_level': complexityLevel,
       'pricing_type': pricingType,
-      'complexity_factor': complexityFactor,
+      if (complexityFactor != null) 'complexity_factor': complexityFactor,
     };
 
     final dynamic resp = await ApiClient.instance.post('/ai/quote', data: body);
@@ -30,7 +41,10 @@ class ApiAiRepository {
   }
 
   Future<AiDiagnosisResult> diagnose({
-    required String problemText,
+    String problemText = '',
+    String? serviceType,
+    String? jobSubcategory,
+    String? complexityLevel,
     String? governorate,
     String? city,
     String? area,
@@ -40,6 +54,12 @@ class ApiAiRepository {
       '/ai/diagnose',
       data: <String, dynamic>{
         'problem_text': problemText.trim(),
+        if (serviceType != null && serviceType.isNotEmpty)
+          'service_type': serviceType,
+        if (jobSubcategory != null && jobSubcategory.isNotEmpty)
+          'job_subcategory': jobSubcategory,
+        if (complexityLevel != null && complexityLevel.isNotEmpty)
+          'complexity_level': complexityLevel,
         if (governorate != null && governorate.trim().isNotEmpty)
           'governorate': governorate.trim(),
         if (city != null && city.trim().isNotEmpty) 'city': city.trim(),

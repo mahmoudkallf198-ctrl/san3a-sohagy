@@ -6,8 +6,30 @@ Logic is unchanged from the original app.py:
 `predicted_price` is now the QUOTED customer total (pricing.quote), and `avg_price` in the technician
 table is the technician's typical duration x hourly rate x (1 + commission).
 """
+import re
+
 import numpy as np
 import pandas as pd
+
+
+def _norm_loc(val):
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return ""
+    s = str(val).strip().lower()
+    s = re.sub(r"[أإآ]", "ا", s).replace("ة", "ه").replace("ى", "ي")
+    if s.startswith("ال"):
+        s = s[2:]
+    for pattern, canonical in (
+        (r"aswan|اسوان", "اسوان"),
+        (r"beheira|بحيره", "بحيره"),
+        (r"cairo|قاهره", "قاهره"),
+        (r"giza|جيزه", "جيزه"),
+        (r"alexandria|اسكندريه", "اسكندريه"),
+        (r"sohag|سوهاج", "سوهاج"),
+    ):
+        if re.search(pattern, s):
+            return canonical
+    return s
 
 
 def recommend(tech, service_type, governorate=None, city=None, area=None, predicted_price=None, top_k=5, min_jobs=5):
@@ -17,13 +39,21 @@ def recommend(tech, service_type, governorate=None, city=None, area=None, predic
 
     # 1) Determine location match tier for every candidate:
     #    3 = exact area, 2 = same city, 1 = same governorate, 0 = other
-    in_gov = (pool["governorate"] == governorate) if governorate else pd.Series(False, index=pool.index)
-    in_city = (in_gov & (pool["city"] == city)) if city else pd.Series(False, index=pool.index)
-    in_area = (
-        (in_city & (pool["area"] == area))
-        if (area and "area" in pool.columns)
-        else pd.Series(False, index=pool.index)
+    gov_norm = _norm_loc(governorate) if governorate else ""
+    city_norm = _norm_loc(city) if city else ""
+    area_norm = _norm_loc(area) if area else ""
+
+    p_gov = pool["governorate"].map(_norm_loc)
+    p_city = pool["city"].map(_norm_loc)
+    p_area = (
+        pool["area"].map(_norm_loc)
+        if "area" in pool.columns
+        else pd.Series("", index=pool.index)
     )
+
+    in_gov = (p_gov == gov_norm) if gov_norm else pd.Series(False, index=pool.index)
+    in_city = (in_gov & (p_city == city_norm)) if city_norm else pd.Series(False, index=pool.index)
+    in_area = (in_city & (p_area == area_norm)) if area_norm else pd.Series(False, index=pool.index)
 
     pool["loc_tier"] = np.select([in_area, in_city, in_gov], [3, 2, 1], default=0)
 
@@ -66,7 +96,7 @@ def recommend(tech, service_type, governorate=None, city=None, area=None, predic
 
     cols = [
         "technician_id", "technician_name", "governorate", "city", "area",
-        "n_jobs", "avg_rating", "avg_price", "avg_response", "score",
+        "n_jobs", "avg_rating", "avg_price", "avg_response", "score", "loc_tier",
     ]
     cols = [col for col in cols if col in c.columns]
     # Strictly prioritize exact area -> same city -> same governorate, then score within each tier

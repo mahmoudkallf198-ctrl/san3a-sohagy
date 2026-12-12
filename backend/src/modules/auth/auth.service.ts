@@ -8,7 +8,16 @@ import { logger } from '../../config/logger';
 import { RedisStore, redisStore } from '../../config/redis';
 import { AuthPayload, UserRole } from '../../middleware/auth.middleware';
 import { Errors } from '../../utils/errors';
-import { isEmailOtpConfigured, sendOtpEmail } from './mailer.service';
+import {
+  isEmailOtpConfigured,
+  sendAccountConfirmedEmail,
+  sendOtpEmail,
+} from './mailer.service';
+import {
+  isWhatsappOtpConfigured,
+  sendWhatsappAccountConfirmed,
+  sendWhatsappOtp,
+} from './whatsapp.service';
 
 export type OtpPurpose = 'verify_account' | 'reset_password';
 
@@ -40,7 +49,7 @@ export class AuthService {
   }
 
   private generateOtpCode(): string {
-    if (isEmailOtpConfigured()) {
+    if (isWhatsappOtpConfigured() || isEmailOtpConfigured()) {
       return String(crypto.randomInt(1000, 10000));
     }
     if (env.NODE_ENV !== 'production' && env.OTP_DEV_FIXED_CODE) {
@@ -49,25 +58,39 @@ export class AuthService {
     return String(crypto.randomInt(1000, 10000));
   }
 
-  private async resolveEmailForTarget(target: string, emailHint?: string | null): Promise<string | null> {
-    if (emailHint && emailHint.trim()) return emailHint.trim();
-    if (target.includes('@')) return target.trim();
+  private async resolveContactsForTarget(
+    target: string,
+    hints?: { email?: string | null; phone?: string | null }
+  ): Promise<{ email: string | null; phone: string | null }> {
+    let email = hints?.email?.trim() || (target.includes('@') ? target.trim() : null);
+    let phone = hints?.phone?.trim() || (!target.includes('@') ? target.trim() : null);
+    if (email && phone) return { email, phone };
+
     try {
-      const { rows } = await this.db.query<{ u_email: string | null }>(
-        `SELECT u_email FROM users WHERE u_phone = $1 LIMIT 1`,
+      const { rows } = await this.db.query<{ u_email: string | null; u_phone: string | null }>(
+        `SELECT u_email, u_phone FROM users WHERE u_phone = $1 OR u_email = $1 LIMIT 1`,
         [target]
       );
-      return rows[0]?.u_email ?? null;
+      if (rows[0]) {
+        email = email ?? rows[0].u_email ?? null;
+        phone = phone ?? rows[0].u_phone ?? null;
+      }
     } catch {
-      return null;
+      // Non-fatal in mock DB queries
     }
+    return { email, phone };
   }
 
   private async issueOtp(
     purpose: OtpPurpose,
     target: string,
-    emailHint?: string | null
-  ): Promise<void> {
+    hints?: { email?: string | null; phone?: string | null }
+  ): Promise<{
+    whatsappSent: boolean;
+    emailSent: boolean;
+    channel: 'whatsapp' | 'email' | 'dev';
+    destination: string;
+  }> {
     const cooldownKey = `otp:cooldown:${purpose}:${target}`;
     const canSend = await this.redis.setNX(cooldownKey, '1', env.OTP_RESEND_COOLDOWN_SECONDS);
     if (!canSend) {
@@ -79,11 +102,30 @@ export class AuthService {
     await this.redis.set(otpKey, this.hashOtp(purpose, target, code), env.OTP_TTL_SECONDS);
     await this.redis.del(attemptsKey);
 
-    const emailTo = await this.resolveEmailForTarget(target, emailHint);
-    if (emailTo) {
-      await sendOtpEmail(emailTo, code, purpose);
+    const contacts = await this.resolveContactsForTarget(target, hints);
+    let whatsappSent = false;
+    let emailSent = false;
+    if (contacts.phone && isWhatsappOtpConfigured()) {
+      whatsappSent = await sendWhatsappOtp(contacts.phone, code, purpose);
     }
-    logger.debug({ purpose, target, emailed: Boolean(emailTo && isEmailOtpConfigured()) }, 'OTP issued');
+    if (contacts.email && isEmailOtpConfigured()) {
+      emailSent = await sendOtpEmail(contacts.email, code, purpose);
+    }
+    const channel: 'whatsapp' | 'email' | 'dev' = emailSent && !whatsappSent
+      ? 'email'
+      : whatsappSent
+        ? 'whatsapp'
+        : emailSent
+          ? 'email'
+          : 'dev';
+    const destination =
+      channel === 'email'
+        ? (contacts.email ?? target)
+        : channel === 'whatsapp'
+          ? (contacts.phone ?? target)
+          : target;
+    logger.debug({ purpose, target, whatsappSent, emailSent, channel }, 'OTP issued');
+    return { whatsappSent, emailSent, channel, destination };
   }
 
   private async verifyAndConsumeOtp(purpose: OtpPurpose, target: string, code: string): Promise<void> {
@@ -169,60 +211,61 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(input.password, 10);
     const target = (input.phone || input.email)!;
 
-    const existing = await this.db.query<{ u_id: number }>(
-      `SELECT u_id FROM users WHERE ($1::varchar IS NOT NULL AND u_phone = $1) OR ($2::varchar IS NOT NULL AND u_email = $2)`,
+    const existing = await this.db.query<{ u_id: number; u_status: string; u_role: UserRole }>(
+      `SELECT u_id, u_status, u_role FROM users WHERE ($1::varchar IS NOT NULL AND u_phone = $1) OR ($2::varchar IS NOT NULL AND u_email = $2)`,
       [input.phone ?? null, input.email ?? null]
     );
-    if (existing.rows.length > 0) {
+    const activeExisting = existing.rows.find((r) => r.u_status !== 'pending_verification');
+    if (activeExisting || existing.rows.length > 1) {
       throw Errors.conflict('DUPLICATE_CONTACT', 'Phone number or email is already registered');
     }
 
-    const created = await this.txRunner(async (tx) => {
-      const { rows } = await tx.query<UserRow>(
-        `INSERT INTO users (u_f_name, u_l_name, u_phone, u_email, u_password_hash, u_role, u_status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'pending_verification')
-         RETURNING u_id, u_f_name, u_l_name, u_phone, u_email, u_role, u_status`,
-        [firstName, lastName, input.phone ?? null, input.email ?? null, passwordHash, input.role]
-      );
-      const user = rows[0];
-      if (input.role === 'provider') {
-        await tx.query(`INSERT INTO service_provider (u_id) VALUES ($1)`, [user.u_id]);
-      }
-      return user;
-    });
-
-    if (env.AUTO_VERIFY_ON_REGISTER && !isEmailOtpConfigured() && env.NODE_ENV !== 'test') {
-      const { rows: activated } = await this.db.query<UserRow>(
-        `UPDATE users SET u_status = 'active', u_updated_at = NOW()
-         WHERE u_phone = $1 OR u_email = $1
-         RETURNING u_id, u_f_name, u_l_name, u_phone, u_email, u_profile_image, u_role, u_status`,
-        [target]
-      );
-      const activeUser = activated[0] ?? created;
-      if (activeUser.u_role === 'provider') {
-        const sp = await this.db.query<{ sr_id: number }>(
-          `SELECT sr_id FROM service_provider WHERE u_id = $1`,
-          [activeUser.u_id]
+    let created: UserRow;
+    if (existing.rows.length === 1 && existing.rows[0].u_status === 'pending_verification') {
+      const existingRow = existing.rows[0];
+      created = await this.txRunner(async (tx) => {
+        const { rows } = await tx.query<UserRow>(
+          `UPDATE users
+           SET u_f_name = $1, u_l_name = $2, u_phone = $3, u_email = $4, u_password_hash = $5, u_role = $6, u_updated_at = NOW()
+           WHERE u_id = $7
+           RETURNING u_id, u_f_name, u_l_name, u_phone, u_email, u_role, u_status`,
+          [firstName, lastName, input.phone ?? null, input.email ?? null, passwordHash, input.role, existingRow.u_id]
         );
-        activeUser.sr_id = sp.rows[0]?.sr_id ?? null;
-      }
-      const tokens = await this.issueTokens(activeUser);
-      return {
-        u_id: Number(activeUser.u_id),
-        u_role: activeUser.u_role,
-        otp_target: target,
-        resend_after_seconds: 0,
-        auto_verified: true,
-        ...tokens,
-      };
+        const user = rows[0];
+        if (input.role === 'provider' && existingRow.u_role !== 'provider') {
+          await tx.query(`INSERT INTO service_provider (u_id) VALUES ($1)`, [user.u_id]);
+        }
+        return user;
+      });
+    } else {
+      created = await this.txRunner(async (tx) => {
+        const { rows } = await tx.query<UserRow>(
+          `INSERT INTO users (u_f_name, u_l_name, u_phone, u_email, u_password_hash, u_role, u_status)
+           VALUES ($1, $2, $3, $4, $5, $6, 'pending_verification')
+           RETURNING u_id, u_f_name, u_l_name, u_phone, u_email, u_role, u_status`,
+          [firstName, lastName, input.phone ?? null, input.email ?? null, passwordHash, input.role]
+        );
+        const user = rows[0];
+        if (input.role === 'provider') {
+          await tx.query(`INSERT INTO service_provider (u_id) VALUES ($1)`, [user.u_id]);
+        }
+        return user;
+      });
     }
 
-    await this.issueOtp('verify_account', target, created.u_email);
+    const delivery = await this.issueOtp('verify_account', target, {
+      email: created.u_email,
+      phone: created.u_phone,
+    });
 
     return {
       u_id: Number(created.u_id),
       u_role: created.u_role,
       otp_target: target,
+      otp_channel: delivery.channel,
+      otp_destination: delivery.destination,
+      whatsapp_sent: delivery.whatsappSent,
+      email_sent: delivery.emailSent,
       resend_after_seconds: env.OTP_RESEND_COOLDOWN_SECONDS,
     };
   }
@@ -248,19 +291,34 @@ export class AuthService {
       const sp = await this.db.query<{ sr_id: number }>(`SELECT sr_id FROM service_provider WHERE u_id = $1`, [user.u_id]);
       user.sr_id = sp.rows[0]?.sr_id ?? null;
     }
+    if (user.u_phone && isWhatsappOtpConfigured()) {
+      void sendWhatsappAccountConfirmed(user.u_phone, user.u_f_name).catch(() => undefined);
+    }
+    if (user.u_email && isEmailOtpConfigured()) {
+      void sendAccountConfirmedEmail(user.u_email, user.u_f_name).catch(() => undefined);
+    }
     return this.issueTokens(user);
   }
 
   async resendOtp(input: { target: string; purpose: OtpPurpose }) {
-    const { rows } = await this.db.query<{ u_id: number; u_email?: string | null }>(
-      `SELECT u_id FROM users WHERE u_phone = $1 OR u_email = $1`,
+    const { rows } = await this.db.query<{ u_id: number; u_email?: string | null; u_phone?: string | null }>(
+      `SELECT u_id, u_email, u_phone FROM users WHERE u_phone = $1 OR u_email = $1`,
       [input.target]
     );
     if (rows.length === 0) {
       throw Errors.notFound('USER_NOT_FOUND', 'No account matches this phone or email');
     }
-    await this.issueOtp(input.purpose, input.target, rows[0].u_email ?? null);
-    return { resend_after_seconds: env.OTP_RESEND_COOLDOWN_SECONDS };
+    const delivery = await this.issueOtp(input.purpose, input.target, {
+      email: rows[0].u_email ?? null,
+      phone: rows[0].u_phone ?? null,
+    });
+    return {
+      otp_channel: delivery.channel,
+      otp_destination: delivery.destination,
+      whatsapp_sent: delivery.whatsappSent,
+      email_sent: delivery.emailSent,
+      resend_after_seconds: env.OTP_RESEND_COOLDOWN_SECONDS,
+    };
   }
 
   async login(input: { identifier: string; password: string }) {
@@ -331,12 +389,15 @@ export class AuthService {
   }
 
   async forgotPassword(identifier: string) {
-    const { rows } = await this.db.query<{ u_id: number; u_email?: string | null }>(
-      `SELECT u_id FROM users WHERE u_phone = $1 OR u_email = $1`,
+    const { rows } = await this.db.query<{ u_id: number; u_email?: string | null; u_phone?: string | null }>(
+      `SELECT u_id, u_email, u_phone FROM users WHERE u_phone = $1 OR u_email = $1`,
       [identifier]
     );
     if (rows.length > 0) {
-      await this.issueOtp('reset_password', identifier, rows[0].u_email ?? null);
+      await this.issueOtp('reset_password', identifier, {
+        email: rows[0].u_email ?? null,
+        phone: rows[0].u_phone ?? null,
+      });
     }
     return { resend_after_seconds: env.OTP_RESEND_COOLDOWN_SECONDS };
   }

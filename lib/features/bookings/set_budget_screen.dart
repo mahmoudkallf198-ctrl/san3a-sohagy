@@ -141,7 +141,7 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
                 const SizedBox(height: 24),
                 Text(
                   AppL10n.pick('Your Offered Budget', 'الميزانية المقترحة'),
-                  style: TextStyle(
+                  style: const TextStyle(
                     color: Colors.white,
                     fontSize: 15.5,
                     fontWeight: FontWeight.w800,
@@ -237,6 +237,32 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
                           ),
                         ],
                       ),
+                      if (_aiQuote != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: <Widget>[
+                            Text(
+                              AppL10n.pick(
+                                'Expected Duration:',
+                                'المدة المتوقعة:',
+                              ),
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.75),
+                                fontSize: 13.5,
+                              ),
+                            ),
+                            Text(
+                              _aiQuote!.durationLabel(isArabic: AppL10n.isAr),
+                              style: const TextStyle(
+                                color: AppColors.primary,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,

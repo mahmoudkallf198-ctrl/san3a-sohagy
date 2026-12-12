@@ -32,10 +32,9 @@ HOURLY_RATES = {
     "plumbing": 160.00,
     "roof_leak_repair": 143.75,
     "satellite_installation": 150.00,
-    # NOT part of the original agreed table: provisional estimate, to be confirmed by the team.
-    "it_support": 120.00,
+    # it_support has no agreed hourly rate yet, so it is intentionally NOT priced.
 }
-PROVISIONAL_RATES = {"it_support"}
+PROVISIONAL_RATES: set[str] = set()
 
 
 def calculate_service_price(service_type, working_hours, hourly_rates=None, commission_rate=COMMISSION_RATE):
@@ -63,12 +62,81 @@ def predict_duration(artifact, service_type):
     """Predicted job duration in minutes (plus the usual 10th-90th percentile range) for a service."""
     if service_type not in artifact["categories"]["service_type"]:
         raise ValueError(f"Unknown service: {service_type!r}")
-    x = pd.DataFrame({"service_type": [service_type]})[artifact["feature_cols"]]
+    # The current model only needs service_type. Other request-time fields (if a
+    # future model uses them) are filled with their first known category.
+    row = {"service_type": service_type}
+    for col in artifact["feature_cols"]:
+        if col != "service_type":
+            row[col] = artifact["categories"][col][0]
+    x = pd.DataFrame([row])[artifact["feature_cols"]]
     minutes = float(artifact["model"].predict(x)[0])
     if not math.isfinite(minutes) or minutes <= 0:
         raise ValueError(f"Model returned an invalid duration for {service_type!r}: {minutes}")
     lo, hi = artifact["duration_range_by_service"][service_type]
     return {"duration_minutes": minutes, "range_low_minutes": float(lo), "range_high_minutes": float(hi)}
+
+
+MIN_TASK_MINUTES = 5.0
+MAX_TASK_MINUTES = 24 * 60.0
+
+
+def estimate_task_duration(artifact, service_type, task_typical_minutes,
+                           service_reference_minutes, complexity_factor=1.0):
+    """Hybrid task duration in minutes.
+
+    * The service-level baseline is the ML prediction trained on REAL completed
+      jobs (``predict_duration``).
+    * The task-level shape comes from ``job_catalog.csv``: how long this task
+      usually takes compared with the average task of the same service.
+    * ``complexity_factor`` is the transparent difficulty adjustment
+      (0.90 / 1.00 / 1.25).
+
+    Only the service baseline is learned from data; the task ratio and the
+    difficulty factor are reference-based, not trained.
+    """
+    for name, value in (("task_typical_minutes", task_typical_minutes),
+                        ("service_reference_minutes", service_reference_minutes),
+                        ("complexity_factor", complexity_factor)):
+        if value is None or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be a positive finite number")
+    base = predict_duration(artifact, service_type)
+    task_ratio = float(task_typical_minutes) / float(service_reference_minutes)
+    scale = task_ratio * float(complexity_factor)
+    minutes = min(max(base["duration_minutes"] * scale, MIN_TASK_MINUTES), MAX_TASK_MINUTES)
+    low = min(max(base["range_low_minutes"] * scale, MIN_TASK_MINUTES), minutes)
+    high = max(min(base["range_high_minutes"] * scale, MAX_TASK_MINUTES), minutes)
+    return {
+        "duration_minutes": minutes,
+        "range_low_minutes": low,
+        "range_high_minutes": high,
+        "ml_service_minutes": base["duration_minutes"],
+        "task_ratio": task_ratio,
+        "complexity_factor": float(complexity_factor),
+        "scale_factor": scale,
+    }
+
+
+def quote_task(artifact, service_type, task_typical_minutes, service_reference_minutes,
+               complexity_factor=1.0):
+    """Full quote for a concrete task: hybrid duration -> hours -> labor -> commission -> total."""
+    rates = artifact.get("hourly_rates", HOURLY_RATES)
+    rate_c = artifact.get("commission_rate", COMMISSION_RATE)
+    d = estimate_task_duration(artifact, service_type, task_typical_minutes,
+                               service_reference_minutes, complexity_factor)
+    out = calculate_service_price(service_type, d["duration_minutes"] / 60, rates, rate_c)
+    out["duration_minutes"] = round(d["duration_minutes"], 1)
+    low = calculate_service_price(service_type, d["range_low_minutes"] / 60, rates, rate_c)
+    high = calculate_service_price(service_type, d["range_high_minutes"] / 60, rates, rate_c)
+    out["range_low_minutes"] = round(d["range_low_minutes"], 1)
+    out["range_high_minutes"] = round(d["range_high_minutes"], 1)
+    out["total_low_egp"] = low["customer_total_egp"]
+    out["total_high_egp"] = high["customer_total_egp"]
+    out["rate_is_provisional"] = service_type in PROVISIONAL_RATES
+    out["ml_service_minutes"] = round(d["ml_service_minutes"], 1)
+    out["task_ratio"] = round(d["task_ratio"], 4)
+    out["complexity_factor"] = d["complexity_factor"]
+    out["scale_factor"] = round(d["scale_factor"], 4)
+    return out
 
 
 def quote(artifact, service_type):

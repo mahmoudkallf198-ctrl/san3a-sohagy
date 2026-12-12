@@ -1,0 +1,133 @@
+{
+  "data_cleaning": {
+    "rows_raw": 300000,
+    "duplicate_rows": 0,
+    "missing_values": {
+      "day_of_week": 0,
+      "job_duration_minutes": 3623,
+      "service_type": 0,
+      "technician_id": 0,
+      "time_of_day": 0,
+      "weather_condition": 0
+    },
+    "rows_after_target_cleaning": 296377,
+    "outliers_iqr_flagged": 3423,
+    "outliers_capped_at_service_p99": 2970,
+    "rows_final": 296377,
+    "target_summary_final": {
+      "mean": 94.44,
+      "median": 84.41,
+      "min": 10.0,
+      "max": 370.84
+    }
+  },
+  "feature_set_comparison_cv": {
+    "service_type only": {
+      "MAE_min": 24.047,
+      "RMSE_min": 33.449,
+      "R2": 0.6109
+    },
+    "service_type + day/time/weather": {
+      "MAE_min": 24.049,
+      "RMSE_min": 33.451,
+      "R2": 0.6109
+    }
+  },
+  "selected_feature_set": [
+    "service_type"
+  ],
+  "model_comparison_cv": {
+    "Linear Regression": {
+      "MAE_min": 24.047,
+      "RMSE_min": 33.449,
+      "R2": 0.6109
+    },
+    "Decision Tree": {
+      "MAE_min": 24.3,
+      "RMSE_min": 33.71,
+      "R2": 0.6048
+    },
+    "Random Forest": {
+      "MAE_min": 24.047,
+      "RMSE_min": 33.449,
+      "R2": 0.6109
+    },
+    "Gradient Boosting": {
+      "MAE_min": 24.047,
+      "RMSE_min": 33.449,
+      "R2": 0.6109
+    }
+  },
+  "selected_model": "Linear Regression",
+  "test_metrics": {
+    "MAE_min": 24.325,
+    "RMSE_min": 33.699,
+    "R2": 0.6059,
+    "n_test": 59110,
+    "n_train": 237267
+  },
+  "duration_range_by_service": {
+    "ac_repair": [
+      93.18,
+      193.6
+    ],
+    "appliance_repair": [
+      44.41,
+      105.35
+    ],
+    "carpentry": [
+      62.88,
+      196.15
+    ],
+    "cleaning": [
+      39.38,
+      81.91
+    ],
+    "delivery": [
+      15.89,
+      36.08
+    ],
+    "electrical": [
+      50.27,
+      113.81
+    ],
+    "furniture_assembly": [
+      52.59,
+      136.6
+    ],
+    "furniture_moving": [
+      67.4,
+      180.35
+    ],
+    "it_support": [
+      25.92,
+      88.43
+    ],
+    "locksmith": [
+      22.03,
+      51.77
+    ],
+    "painting": [
+      105.95,
+      275.5
+    ],
+    "pest_control": [
+      59.67,
+      113.97
+    ],
+    "plumbing": [
+      50.58,
+      101.63
+    ],
+    "roof_leak_repair": [
+      89.96,
+      206.28
+    ],
+    "satellite_installation": [
+      73.14,
+      143.23
+    ]
+  },
+  "training_source": "service_feedback_dataset_Last.csv",
+  "catalog_used_for_training": false
+}

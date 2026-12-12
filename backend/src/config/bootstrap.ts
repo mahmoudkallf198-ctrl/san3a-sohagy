@@ -228,6 +228,121 @@ async function seedAppDemoData(db: DbClient): Promise<void> {
   });
 }
 
+interface AswanSeedProvider {
+  tech_id: number;
+  f_name: string;
+  l_name: string;
+  service_type: string;
+  se_id: number;
+  n_jobs: number;
+  years: number;
+  avg_rating: number;
+  avg_price: number;
+  price_from: number;
+  price_to: number;
+  avg_response: number;
+  governorate: string;
+  city: string;
+  area: string;
+}
+
+const ASWAN_COORDS: Record<string, { lat: number; lng: number }> = {
+  'أسوان': { lat: 24.0889, lng: 32.8998 },
+  'كوم أمبو': { lat: 24.4767, lng: 32.9456 },
+  'إدفو': { lat: 24.9781, lng: 32.8758 },
+  'دراو': { lat: 24.4006, lng: 32.9278 },
+  'نصر النوبة': { lat: 24.5396, lng: 32.9718 },
+  'أبو سمبل': { lat: 22.3372, lng: 31.6258 },
+};
+
+function loadAswanProvidersJson(): AswanSeedProvider[] {
+  try {
+    const filePath = resolveDatabaseFile('aswan_providers.json');
+    const raw = fs.readFileSync(filePath, 'utf8');
+    return JSON.parse(raw) as AswanSeedProvider[];
+  } catch (err) {
+    logger.warn({ error: (err as Error).message }, 'Could not load database/aswan_providers.json');
+    return [];
+  }
+}
+
+async function syncAswanProvidersToDbAndRedis(db: DbClient, force = false): Promise<void> {
+  const aswanList = loadAswanProvidersJson();
+  if (aswanList.length === 0) return;
+
+  const existingCountRes = await db.query<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt FROM users WHERE u_email LIKE 'aswan_%@san3a.app'`
+  );
+  const existingCount = Number(existingCountRes.rows[0]?.cnt ?? 0);
+
+  if (existingCount < aswanList.length || force) {
+    logger.info(`Seeding ${aswanList.length} Aswan craftsmen into PostgreSQL...`);
+    const provPassHash = await bcrypt.hash('Provider123', 10);
+
+    await withTransaction(async (tx) => {
+      for (const p of aswanList) {
+        const email = `aswan_${p.tech_id}@san3a.app`;
+        const phone = `015${String(p.tech_id).padStart(8, '0')}`;
+        const bio = `Verified ${p.service_type.replace(/_/g, ' ')} craftsman serving ${p.area}, ${p.city}, ${p.governorate}.`;
+
+        const uRes = await tx.query<{ u_id: number }>(
+          `INSERT INTO users (u_f_name, u_l_name, u_phone, u_email, u_password_hash, u_role, u_status)
+           VALUES ($1, $2, $3, $4, $5, 'provider', 'active')
+           ON CONFLICT (u_email) DO UPDATE SET u_status = 'active'
+           RETURNING u_id`,
+          [p.f_name, p.l_name, phone, email, provPassHash]
+        );
+        const uId = Number(uRes.rows[0].u_id);
+
+        const spRes = await tx.query<{ sr_id: number }>(
+          `INSERT INTO service_provider (u_id, sr_bio, sr_years_of_ex, sr_availability_st, sr_avg_rating, sr_total_com_jobs, sr_is_online, sr_verification_status)
+           VALUES ($1, $2, $3, 'available', $4, $5, TRUE, 'approved')
+           ON CONFLICT (u_id) DO UPDATE SET sr_verification_status = 'approved', sr_is_online = TRUE
+           RETURNING sr_id`,
+          [uId, bio, p.years, p.avg_rating, p.n_jobs]
+        );
+        const srId = Number(spRes.rows[0].sr_id);
+
+        await tx.query(
+          `INSERT INTO provider_services (sr_id, se_id, prs_ex_years, prs_price_from, prs_price_to, prs_is_active)
+           VALUES ($1, $2, $3, $4, $5, TRUE)
+           ON CONFLICT (sr_id, se_id) DO NOTHING`,
+          [srId, p.se_id, p.years, p.price_from, p.price_to]
+        );
+      }
+    });
+  }
+
+  // Always hydrate Redis work areas for Aswan providers so in-memory Redis stays populated after restarts
+  try {
+    const { rows } = await db.query<{ sr_id: number; u_email: string }>(
+      `SELECT sp.sr_id, u.u_email
+       FROM service_provider sp
+       JOIN users u ON u.u_id = sp.u_id
+       WHERE u.u_email LIKE 'aswan_%@san3a.app'`
+    );
+    const byTechId = new Map(aswanList.map((p) => [p.tech_id, p]));
+    for (const r of rows) {
+      const match = r.u_email.match(/^aswan_(\d+)@san3a\.app$/);
+      if (!match) continue;
+      const p = byTechId.get(Number(match[1]));
+      if (!p) continue;
+      const coords = ASWAN_COORDS[p.city] ?? ASWAN_COORDS['أسوان'];
+      await redisStore.geoAdd('providers:geo', coords.lng, coords.lat, String(r.sr_id));
+      await redisStore.hSet(`provider:work_area:${r.sr_id}`, {
+        governorate: p.governorate,
+        city: p.city,
+        area: p.area,
+        lat: String(coords.lat),
+        lng: String(coords.lng),
+        radius_km: '20',
+      });
+    }
+  } catch {
+    // Non-fatal if Redis is unavailable during DB-only init.
+  }
+}
+
 export async function ensureDatabaseReady(
   db: DbClient,
   options: { force?: boolean } = {}
@@ -288,6 +403,9 @@ export async function ensureDatabaseReady(
       [adminPassHash]
     );
   }
+
+  // Ensure all 148 Aswan craftsmen exist in PostgreSQL & Redis idempotently
+  await syncAswanProvidersToDbAndRedis(db, options.force);
 
   logger.info('PostgreSQL database schema & seed data verified');
 }

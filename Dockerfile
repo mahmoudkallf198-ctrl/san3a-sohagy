@@ -21,8 +21,8 @@ RUN npm install
 WORKDIR /app
 COPY database /app/database
 COPY ai_service /app/ai_service
-COPY pricing.py recommender.py /app/
-COPY ["dataset/srs dataset/models", "/app/dataset/srs dataset/models"]
+COPY pricing.py recommender.py job_catalog.csv /app/
+COPY models /app/models
 COPY backend /app/backend
 
 RUN cd /app/backend && npm run build \

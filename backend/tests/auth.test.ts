@@ -1,6 +1,8 @@
+import nodemailer from 'nodemailer';
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { InMemoryRedisStore } from '../src/config/redis';
+import { normalizeWhatsappPhone } from '../src/modules/auth/whatsapp.service';
 import { InMemoryTestDb } from './helpers/mockDb';
 
 process.env.NODE_ENV = 'test';
@@ -120,5 +122,115 @@ describe('Authentication, OTP, Refresh Rotation & RBAC', () => {
     });
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('normalizes Egyptian phone numbers and sends OTP + confirmation messages via WhatsApp', async () => {
+    expect(normalizeWhatsappPhone('01064634660')).toBe('201064634660');
+    expect(normalizeWhatsappPhone('+20 106-463-4660')).toBe('201064634660');
+    expect(normalizeWhatsappPhone('invalid')).toBeNull();
+
+    const prevFetch = global.fetch;
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    global.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return new Response(JSON.stringify({ messages: [{ id: 'wamid.test' }] }), { status: 200 });
+    }) as typeof fetch;
+
+    process.env.WHATSAPP_TEST_ENABLE = 'true';
+    process.env.WHATSAPP_PROVIDER = 'meta';
+    process.env.WHATSAPP_ACCESS_TOKEN = 'test_wa_token';
+    process.env.WHATSAPP_PHONE_NUMBER_ID = '1234567890';
+    process.env.WHATSAPP_SEND_CONFIRMATION = 'true';
+
+    try {
+      const db = new InMemoryTestDb();
+      const redis = new InMemoryRedisStore();
+      const { app } = createApp({ db, redis, txRunner: db.createTxRunner() });
+
+      const reg = await request(app).post('/api/v1/auth/register').send({
+        role: 'customer',
+        full_name: 'Omar Ali',
+        phone: '01064634660',
+        password: 'Password123!',
+      });
+      expect(reg.status).toBe(201);
+      expect(reg.body.data.otp_channel).toBe('whatsapp');
+      expect(reg.body.data.whatsapp_sent).toBe(true);
+      expect(calls.length).toBe(1);
+      expect(calls[0].url).toContain('/1234567890/messages');
+      const sentBody = JSON.parse(String(calls[0].init?.body));
+      expect(sentBody.to).toBe('201064634660');
+      const codeMatch = String(sentBody.text.body).match(/\*(\d{4})\*/);
+      expect(codeMatch).toBeTruthy();
+
+      const verify = await request(app).post('/api/v1/auth/otp/verify').send({
+        target: '01064634660',
+        code: codeMatch![1],
+        purpose: 'verify_account',
+      });
+      expect(verify.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(calls.length).toBe(2);
+      const confirmBody = JSON.parse(String(calls[1].init?.body));
+      expect(confirmBody.text.body).toContain('تم تأكيد حسابك');
+    } finally {
+      global.fetch = prevFetch;
+      delete process.env.WHATSAPP_TEST_ENABLE;
+      delete process.env.WHATSAPP_PROVIDER;
+      delete process.env.WHATSAPP_ACCESS_TOKEN;
+      delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+      delete process.env.WHATSAPP_SEND_CONFIRMATION;
+    }
+  });
+
+  it('sends OTP and confirmation emails via SMTP when Email OTP is configured', async () => {
+    const sentMails: Array<{ to: string; subject: string; text: string; html: string }> = [];
+    const transportSpy = jest.spyOn(nodemailer, 'createTransport').mockReturnValue({
+      sendMail: async (mail: any) => {
+        sentMails.push(mail);
+        return { messageId: 'test-msg-id' };
+      },
+    } as any);
+
+    process.env.EMAIL_TEST_ENABLE = 'true';
+    process.env.SMTP_USER = 'sender@gmail.com';
+    process.env.SMTP_PASS = 'app_password_1234';
+
+    try {
+      const db = new InMemoryTestDb();
+      const redis = new InMemoryRedisStore();
+      const { app } = createApp({ db, redis, txRunner: db.createTxRunner() });
+
+      const reg = await request(app).post('/api/v1/auth/register').send({
+        role: 'customer',
+        full_name: 'Salma Hassan',
+        phone: '01099887766',
+        email: 'salma@gmail.com',
+        password: 'Password123!',
+      });
+      expect(reg.status).toBe(201);
+      expect(reg.body.data.otp_channel).toBe('email');
+      expect(reg.body.data.otp_destination).toBe('salma@gmail.com');
+      expect(reg.body.data.email_sent).toBe(true);
+      expect(sentMails.length).toBe(1);
+      expect(sentMails[0].to).toBe('salma@gmail.com');
+      const codeMatch = sentMails[0].text.match(/(\d{4})/);
+      expect(codeMatch).toBeTruthy();
+
+      const verify = await request(app).post('/api/v1/auth/otp/verify').send({
+        target: '01099887766',
+        code: codeMatch![1],
+        purpose: 'verify_account',
+      });
+      expect(verify.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(sentMails.length).toBe(2);
+      expect(sentMails[1].subject).toContain('Verified');
+    } finally {
+      transportSpy.mockRestore();
+      delete process.env.EMAIL_TEST_ENABLE;
+      delete process.env.SMTP_USER;
+      delete process.env.SMTP_PASS;
+    }
   });
 });

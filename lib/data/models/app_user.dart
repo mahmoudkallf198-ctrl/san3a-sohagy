@@ -78,12 +78,16 @@ class RegisterResult {
     required this.role,
     required this.otpTarget,
     required this.resendAfterSeconds,
+    this.otpChannel,
+    this.otpDestination,
   });
 
   final int userId;
   final UserRole role;
   final String otpTarget;
   final int resendAfterSeconds;
+  final String? otpChannel;
+  final String? otpDestination;
 }
 
 /// Data collected by the Register form (including provider live ID verification).

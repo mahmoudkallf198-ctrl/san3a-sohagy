@@ -1,6 +1,81 @@
 import '../../data/models/service_item.dart';
 import '../../data/models/technician.dart';
 
+class AiCatalogTask {
+  const AiCatalogTask({
+    required this.jobSubcategory,
+    required this.jobSubcategoryAr,
+    required this.minDurationMinutes,
+    required this.typicalDurationMinutes,
+    required this.maxDurationMinutes,
+    required this.estimateBasis,
+  });
+
+  final String jobSubcategory;
+  final String jobSubcategoryAr;
+  final int minDurationMinutes;
+  final int typicalDurationMinutes;
+  final int maxDurationMinutes;
+  final String estimateBasis;
+
+  String label({bool isArabic = false}) {
+    if (isArabic) return jobSubcategoryAr;
+    return jobSubcategory
+        .split('_')
+        .map((String w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
+        .join(' ');
+  }
+
+  factory AiCatalogTask.fromJson(Map<String, dynamic> json) {
+    return AiCatalogTask(
+      jobSubcategory: (json['job_subcategory'] as String?) ?? '',
+      jobSubcategoryAr: (json['job_subcategory_ar'] as String?) ?? '',
+      minDurationMinutes: (json['min_duration_minutes'] as num?)?.toInt() ?? 30,
+      typicalDurationMinutes: (json['typical_duration_minutes'] as num?)?.toInt() ?? 60,
+      maxDurationMinutes: (json['max_duration_minutes'] as num?)?.toInt() ?? 90,
+      estimateBasis: (json['estimate_basis'] as String?) ?? 'benchmark',
+    );
+  }
+}
+
+class AiServiceCatalogItem {
+  const AiServiceCatalogItem({
+    required this.serviceType,
+    required this.scId,
+    required this.seId,
+    required this.nameEn,
+    required this.nameAr,
+    required this.hourlyRateEgp,
+    required this.tasks,
+  });
+
+  final String serviceType;
+  final int scId;
+  final int seId;
+  final String nameEn;
+  final String nameAr;
+  final double hourlyRateEgp;
+  final List<AiCatalogTask> tasks;
+
+  String label({bool isArabic = false}) => isArabic ? nameAr : nameEn;
+
+  factory AiServiceCatalogItem.fromJson(Map<String, dynamic> json) {
+    final List<dynamic> rawTasks = (json['tasks'] as List<dynamic>?) ?? <dynamic>[];
+    return AiServiceCatalogItem(
+      serviceType: (json['service_type'] as String?) ?? 'electrical',
+      scId: (json['sc_id'] as num?)?.toInt() ?? 2,
+      seId: (json['se_id'] as num?)?.toInt() ?? 2,
+      nameEn: (json['name_en'] as String?) ?? 'Service',
+      nameAr: (json['name_ar'] as String?) ?? 'خدمة',
+      hourlyRateEgp: (json['hourly_rate_egp'] as num?)?.toDouble() ?? 160.0,
+      tasks: rawTasks
+          .whereType<Map<String, dynamic>>()
+          .map(AiCatalogTask.fromJson)
+          .toList(),
+    );
+  }
+}
+
 class AiQuote {
   const AiQuote({
     required this.serviceType,
@@ -19,6 +94,13 @@ class AiQuote {
     required this.totalHighEgp,
     required this.pricingSource,
     required this.source,
+    this.jobSubcategory,
+    this.jobSubcategoryAr,
+    this.complexityLevel = 'medium',
+    this.complexityFactor = 1.0,
+    this.durationMinutes = 60.0,
+    this.rangeLowMinutes = 40.0,
+    this.rangeHighMinutes = 90.0,
   });
 
   final String serviceType;
@@ -26,6 +108,13 @@ class AiQuote {
   final int scId;
   final String serviceNameEn;
   final String serviceNameAr;
+  final String? jobSubcategory;
+  final String? jobSubcategoryAr;
+  final String complexityLevel;
+  final double complexityFactor;
+  final double durationMinutes;
+  final double rangeLowMinutes;
+  final double rangeHighMinutes;
   final double predictedHours;
   final double hoursLow;
   final double hoursHigh;
@@ -46,17 +135,57 @@ class AiQuote {
     return isArabic ? '$lo - $hi ج.م' : '$lo - $hi EGP';
   }
 
+  static String formatMinutes(double minutes, {bool isArabic = false}) {
+    final int total = minutes.round();
+    final int h = total ~/ 60;
+    final int m = total % 60;
+    if (!isArabic) {
+      if (h > 0 && m > 0) return '$h hr $m min';
+      if (h > 0) return '$h hr${h > 1 ? 's' : ''}';
+      return '$m mins';
+    }
+    String arUnit(int n, String s, String d, String p, String many) {
+      if (n == 1) return '$n $s';
+      if (n == 2) return '$n $d';
+      if (n >= 3 && n <= 10) return '$n $p';
+      return '$n $many';
+    }
+
+    final String hStr = h > 0 ? arUnit(h, 'ساعة', 'ساعتين', 'ساعات', 'ساعة') : '';
+    final String mStr = m > 0 ? arUnit(m, 'دقيقة', 'دقيقتين', 'دقائق', 'دقيقة') : '';
+    if (hStr.isNotEmpty && mStr.isNotEmpty) return '$hStr و$mStr';
+    if (hStr.isNotEmpty) return hStr;
+    return mStr.isNotEmpty ? mStr : '0 دقيقة';
+  }
+
+  String durationLabel({bool isArabic = false}) =>
+      formatMinutes(durationMinutes, isArabic: isArabic);
+
+  String durationRangeLabel({bool isArabic = false}) =>
+      '${formatMinutes(rangeLowMinutes, isArabic: isArabic)} – ${formatMinutes(rangeHighMinutes, isArabic: isArabic)}';
+
   factory AiQuote.fromJson(Map<String, dynamic> json) {
+    final double predHrs = (json['predicted_hours'] as num?)?.toDouble() ?? 1.5;
+    final double loHrs = (json['hours_low'] as num?)?.toDouble() ?? (predHrs * 0.78);
+    final double hiHrs = (json['hours_high'] as num?)?.toDouble() ?? (predHrs * 1.28);
+
     return AiQuote(
       serviceType: (json['service_type'] as String?) ?? 'electrical',
-      seId: (json['se_id'] as num?)?.toInt() ?? 3,
+      seId: (json['se_id'] as num?)?.toInt() ?? 2,
       scId: (json['sc_id'] as num?)?.toInt() ?? 2,
       serviceNameEn: (json['service_name_en'] as String?) ?? 'Service',
       serviceNameAr: (json['service_name_ar'] as String?) ?? 'خدمة',
-      predictedHours: (json['predicted_hours'] as num?)?.toDouble() ?? 1.5,
-      hoursLow: (json['hours_low'] as num?)?.toDouble() ?? 1.2,
-      hoursHigh: (json['hours_high'] as num?)?.toDouble() ?? 2.0,
-      hourlyRateEgp: (json['hourly_rate_egp'] as num?)?.toDouble() ?? 130,
+      jobSubcategory: json['job_subcategory'] as String?,
+      jobSubcategoryAr: json['job_subcategory_ar'] as String?,
+      complexityLevel: (json['complexity_level'] as String?) ?? 'medium',
+      complexityFactor: (json['complexity_factor'] as num?)?.toDouble() ?? 1.0,
+      durationMinutes: (json['duration_minutes'] as num?)?.toDouble() ?? (predHrs * 60.0),
+      rangeLowMinutes: (json['range_low_minutes'] as num?)?.toDouble() ?? (loHrs * 60.0),
+      rangeHighMinutes: (json['range_high_minutes'] as num?)?.toDouble() ?? (hiHrs * 60.0),
+      predictedHours: predHrs,
+      hoursLow: loHrs,
+      hoursHigh: hiHrs,
+      hourlyRateEgp: (json['hourly_rate_egp'] as num?)?.toDouble() ?? 160,
       laborEgp: (json['labor_egp'] as num?)?.toDouble() ?? 200,
       commissionEgp: (json['commission_egp'] as num?)?.toDouble() ?? 30,
       totalEgp: (json['total_egp'] as num?)?.toDouble() ?? 230,
@@ -112,7 +241,7 @@ class AiRecommendedTechnician {
   Technician toTechnician({int? seId, String? profession}) {
     return Technician(
       id: (srId ?? technicianId).toString(),
-      srId: srId ?? int.tryParse(technicianId),
+      srId: srId,
       uId: uId,
       seId: seId,
       name: technicianName,
@@ -167,6 +296,10 @@ class AiDiagnosisResult {
     required this.quote,
     required this.recommendations,
     required this.source,
+    this.jobSubcategory,
+    this.jobSubcategoryAr,
+    this.complexityLevel = 'medium',
+    this.complexityFactor = 1.0,
   });
 
   final String serviceType;
@@ -174,6 +307,10 @@ class AiDiagnosisResult {
   final int scId;
   final String serviceNameEn;
   final String serviceNameAr;
+  final String? jobSubcategory;
+  final String? jobSubcategoryAr;
+  final String complexityLevel;
+  final double complexityFactor;
   final double confidence;
   final String urgency;
   final String adviceEn;
@@ -199,6 +336,7 @@ class AiDiagnosisResult {
       minPrice: quote.totalLowEgp.round(),
       maxPrice: quote.totalHighEgp.round(),
       categoryId: serviceType,
+      estimatedDuration: quote.durationMinutes.round(),
     );
   }
 
@@ -212,10 +350,14 @@ class AiDiagnosisResult {
 
     return AiDiagnosisResult(
       serviceType: (diag['service_type'] as String?) ?? 'electrical',
-      seId: (diag['se_id'] as num?)?.toInt() ?? 3,
+      seId: (diag['se_id'] as num?)?.toInt() ?? 2,
       scId: (diag['sc_id'] as num?)?.toInt() ?? 2,
       serviceNameEn: (diag['service_name_en'] as String?) ?? 'Service',
       serviceNameAr: (diag['service_name_ar'] as String?) ?? 'خدمة',
+      jobSubcategory: diag['job_subcategory'] as String?,
+      jobSubcategoryAr: diag['job_subcategory_ar'] as String?,
+      complexityLevel: (diag['complexity_level'] as String?) ?? 'medium',
+      complexityFactor: (diag['complexity_factor'] as num?)?.toDouble() ?? 1.0,
       confidence: (diag['confidence'] as num?)?.toDouble() ?? 0.8,
       urgency: (diag['urgency'] as String?) ?? 'normal',
       adviceEn: (diag['advice_en'] as String?) ?? '',

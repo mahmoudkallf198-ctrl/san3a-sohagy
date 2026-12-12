@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/localization/app_localizations.dart';
 import '../../core/routes/app_routes.dart';
 import '../../core/widgets/state_view.dart';
 import '../../core/widgets/ux_states.dart';
@@ -55,7 +56,7 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Search')),
+      appBar: AppBar(title: Text(AppL10n.tr('Search'))),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -64,14 +65,23 @@ class _SearchScreenState extends State<SearchScreen> {
             child: ListenableBuilder(
               listenable: _controller,
               builder: (BuildContext context, _) => switch (_controller.status) {
-                SearchStatus.loading => const AppLoadingWidget(
-                    message: 'Loading technicians...',
+                SearchStatus.loading => AppLoadingWidget(
+                    message: AppL10n.pick(
+                      'Loading technicians...',
+                      'جاري تحميل الحرفيين...',
+                    ),
                   ),
                 SearchStatus.error => StateView(
                     icon: Icons.cloud_off,
-                    title: 'Something went wrong',
-                    message: 'We could not load the search data.',
-                    actionLabel: 'Try again',
+                    title: AppL10n.pick(
+                      'Something went wrong',
+                      'حدث خطأ ما',
+                    ),
+                    message: AppL10n.pick(
+                      'We could not load the search data.',
+                      'تعذر تحميل بيانات البحث.',
+                    ),
+                    actionLabel: AppL10n.pick('Try again', 'إعادة المحاولة'),
                     onAction: _controller.load,
                   ),
                 SearchStatus.ready => _buildSearch(),
@@ -99,7 +109,7 @@ class _SearchScreenState extends State<SearchScreen> {
             onChanged: _controller.setQuery,
             textInputAction: TextInputAction.search,
             decoration: InputDecoration(
-              hintText: 'Search by name, profession or service',
+              hintText: AppL10n.tr('Search services or craftsmen...'),
               prefixIcon: const Icon(Icons.search),
               suffixIcon: ValueListenableBuilder<TextEditingValue>(
                 valueListenable: _field,
@@ -107,7 +117,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     value.text.isEmpty
                         ? const SizedBox.shrink()
                         : IconButton(
-                            tooltip: 'Clear search',
+                            tooltip: AppL10n.tr('Clear'),
                             icon: const Icon(Icons.close),
                             onPressed: _clear,
                           ),
@@ -127,10 +137,13 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _buildResults() {
     if (!_controller.hasCriteria) {
-      return const StateView(
+      return StateView(
         icon: Icons.search,
-        title: 'Find a technician',
-        message: 'Type a name or a service, or pick a service above.',
+        title: AppL10n.pick('Find a technician', 'ابحث عن حرفي'),
+        message: AppL10n.pick(
+          'Type a name or a service, or pick a service above.',
+          'اكتب اسماً أو منطقة أو خدمة، أو اختر من الفئات بالأعلى.',
+        ),
       );
     }
 
@@ -138,9 +151,12 @@ class _SearchScreenState extends State<SearchScreen> {
     if (results.isEmpty) {
       return StateView(
         icon: Icons.search_off,
-        title: 'No results found',
-        message: 'Try another name or service.',
-        actionLabel: 'Clear search',
+        title: AppL10n.tr('No results found'),
+        message: AppL10n.pick(
+          'Try another name or service.',
+          'جرّب البحث باسم أو محافظة أو خدمة أخرى.',
+        ),
+        actionLabel: AppL10n.tr('Clear'),
         onAction: _clear,
       );
     }

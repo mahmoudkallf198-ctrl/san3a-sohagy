@@ -1,10 +1,10 @@
 """
 San3a Internal AI Microservice (FastAPI).
 
-Wraps the root pricing (`pricing.py`) and recommendation (`recommender.py`)
-modules into HTTP endpoints consumed by the Express backend, and also adds a
-bilingual (Arabic / English) problem-diagnosis endpoint that maps user symptoms
-to craft service types, price estimates, and top-ranked live technicians.
+Matches the San3a deployment engine (`duration_model.joblib` + `job_catalog.csv`
++ `pricing.quote_task` + `recommender.recommend`) scoped strictly to the
+6 specialties available in the San3a app:
+    plumbing, electrical, carpentry, painting, ac_repair, cleaning.
 """
 from __future__ import annotations
 
@@ -32,6 +32,37 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 
 INTERNAL_API_KEY = os.getenv("AI_INTERNAL_API_KEY", "san3a_internal_ai_key")
 
+APP_SPECIALTIES: tuple[str, ...] = (
+    "plumbing",
+    "electrical",
+    "carpentry",
+    "painting",
+    "ac_repair",
+    "cleaning",
+)
+
+SERVICE_ALIASES: dict[str, str] = {
+    "plumbing": "plumbing",
+    "plumber": "plumbing",
+    "electrical": "electrical",
+    "electrician": "electrical",
+    "electricity": "electrical",
+    "carpentry": "carpentry",
+    "carpenter": "carpentry",
+    "painting": "painting",
+    "painter": "painting",
+    "ac_repair": "ac_repair",
+    "ac": "ac_repair",
+    "cleaning": "cleaning",
+    "cleaner": "cleaning",
+}
+
+COMPLEXITY_FACTORS: dict[str, float] = {
+    "simple": 0.90,
+    "medium": 1.00,
+    "hard": 1.25,
+}
+
 SERVICE_META: dict[str, dict[str, str]] = {
     "plumbing": {"en": "Plumbing", "ar": "سباكة"},
     "electrical": {"en": "Electrical", "ar": "كهرباء"},
@@ -39,44 +70,27 @@ SERVICE_META: dict[str, dict[str, str]] = {
     "painting": {"en": "Painting", "ar": "نقاشة ودهانات"},
     "ac_repair": {"en": "AC Repair", "ar": "صيانة وتصليح تكييفات"},
     "cleaning": {"en": "Cleaning", "ar": "تنظيف"},
-    "appliance_repair": {"en": "Appliance Repair", "ar": "تصليح أجهزة منزلية"},
-    "delivery": {"en": "Delivery", "ar": "توصيل وطلبات"},
-    "furniture_assembly": {"en": "Furniture Assembly", "ar": "فك وتركيب عفش"},
-    "furniture_moving": {"en": "Furniture Moving", "ar": "نقل عفش"},
-    "it_support": {"en": "IT Support", "ar": "كمبيوتر ودعم فني"},
-    "locksmith": {"en": "Locksmith", "ar": "مفاتيح وكوالين"},
-    "pest_control": {"en": "Pest Control", "ar": "مكافحة حشرات"},
-    "roof_leak_repair": {"en": "Roof Leak Repair", "ar": "عزل وتسريب أسطح"},
-    "satellite_installation": {"en": "Satellite Installation", "ar": "تركيب دش وستالايت"},
 }
 
-DEFAULT_SERVICE_HOURS: dict[str, float] = {
-    "plumbing": 1.75,
-    "electrical": 1.6,
-    "carpentry": 2.4,
-    "painting": 4.2,
-    "ac_repair": 1.8,
-    "cleaning": 3.0,
-    "appliance_repair": 1.9,
-    "delivery": 1.2,
-    "furniture_assembly": 2.3,
-    "furniture_moving": 3.5,
-    "it_support": 1.5,
-    "locksmith": 1.0,
-    "pest_control": 1.8,
-    "roof_leak_repair": 3.2,
-    "satellite_installation": 1.5,
+DEFAULT_SERVICE_MINUTES: dict[str, tuple[float, float, float]] = {
+    "plumbing": (76.3, 50.6, 101.6),
+    "electrical": (82.2, 50.3, 113.8),
+    "carpentry": (127.1, 62.9, 196.2),
+    "painting": (188.3, 106.0, 275.5),
+    "ac_repair": (143.2, 93.2, 193.6),
+    "cleaning": (60.9, 39.4, 81.9),
 }
 
-# Bilingual keyword rules for problem diagnosis -> craft service_type
-DIAGNOSIS_KEYWORDS: dict[str, dict[str, list[str]]] = {
+# Bilingual keyword rules mapped strictly to the 6 app specialties
+DIAGNOSIS_KEYWORDS: dict[str, dict[str, Any]] = {
     "plumbing": {
         "keywords": [
             "leak", "pipe", "faucet", "tap", "sink", "toilet", "drain", "clog",
             "water", "bathroom", "shower", "heater", "valve", "flush", "sewage",
+            "roof leak", "waterproof", "damp", "pressure",
             "سباك", "سباكة", "ماسورة", "مواسير", "حنفية", "خلاط", "حوض", "تسريب",
             "تسرب", "مياه", "مية", "سيفون", "بلاعة", "مجاري", "صرف", "سخان",
-            "حمام", "مطبخ", "دش", "محبس", "طرمبة", "تنشيع",
+            "حمام", "مطبخ", "دش", "محبس", "طرمبة", "تنشيع", "سماعة", "قاعدة", "ضغط المية",
         ],
         "advice_en": "Turn off the nearby shut-off valve before the plumber arrives to avoid water damage.",
         "advice_ar": "اقفل محبس المياه الرئيسي أو الفرعي لحين وصول السباك لتجنب زيادة التسريب.",
@@ -85,9 +99,12 @@ DIAGNOSIS_KEYWORDS: dict[str, dict[str, list[str]]] = {
         "keywords": [
             "electric", "wire", "wiring", "socket", "outlet", "switch", "breaker",
             "fuse", "short", "spark", "light", "lamp", "power", "voltage", "panel",
+            "fan", "ceiling fan", "chandelier", "heater element", "washer", "fridge",
+            "dishwasher", "oven", "microwave", "satellite", "dish", "receiver", "tv",
             "كهربا", "كهربائي", "سلك", "اسلاك", "فيشة", "بريزة", "مفتاح", "قفلة",
             "شورت", "شرارة", "لمبة", "نجفة", "إضاءة", "اضاءة", "قاطع", "أوتوماتيك",
-            "لوحة", "كهرباء", "انقطاع", "تذبذب", "ماتور",
+            "لوحة", "كهرباء", "انقطاع", "تذبذب", "ماتور", "مروحة", "دش", "ستالايت",
+            "رسيفر", "غسالة", "تلاجة", "ثلاجة", "بوتاجاز", "ميكروويف",
         ],
         "advice_en": "Keep the circuit breaker switched off if you smell burning or see sparks.",
         "advice_ar": "افصل مفتاح الأوتوماتيك من اللوحة فوراً إذا كان هناك شرارة أو رائحة شياط.",
@@ -95,9 +112,10 @@ DIAGNOSIS_KEYWORDS: dict[str, dict[str, list[str]]] = {
     "ac_repair": {
         "keywords": [
             "ac", "air condition", "conditioning", "cooling", "freon", "compressor",
-            "split", "thermostat", "vent", "hvac", "cold",
+            "split", "thermostat", "vent", "hvac", "cold", "capacitor",
             "تكييف", "مكيف", "تكييفات", "فريون", "كمبريسور", "تبريد", "سبليت",
-            "وحدة خارجية", "فلاتر", "شحن", "سخن", "مش بيسقع", "تنقيط",
+            "وحدة خارجية", "فلاتر", "شحن", "سخن", "مش بيسقع", "تنقيط", "كابستور",
+            "حساس", "صرف التكييف",
         ],
         "advice_en": "Turn off the AC unit and check if ice has built up on the indoor evaporator.",
         "advice_ar": "افصل التكييف عن الكهرباء حتى يتم فحص الفريون ونظافة الفلاتر والوحدة الخارجية.",
@@ -105,9 +123,11 @@ DIAGNOSIS_KEYWORDS: dict[str, dict[str, list[str]]] = {
     "carpentry": {
         "keywords": [
             "wood", "door", "hinge", "cabinet", "cupboard", "wardrobe", "shelf",
-            "table", "chair", "bed", "drawer", "kitchen cabinet", "carpenter",
-            "نجار", "نجارة", "خشب", "باب", "شباك", "دولاب", "مطبخ", "مفصلة",
-            "درج", "سرير", "تربيزة", "كرسي", "رف", "أوكر", "اوكر", "مكسور",
+            "table", "chair", "bed", "drawer", "carpenter", "handle", "lock", "key",
+            "deadbolt", "assemble", "assembly", "furniture",
+            "نجار", "نجارة", "خشب", "باب", "شباك", "دولاب", "مفصلة", "مفصلات",
+            "درج", "سرير", "تربيزة", "ترابيزة", "كرسي", "رف", "أوكر", "اوكر", "مقبض",
+            "كالون", "كوالين", "مفتاح", "ترباس", "ضلفة", "بيحك", "معلق", "عفش", "فك وتركيب",
         ],
         "advice_en": "Clear items away from the damaged door or cabinet so repairs can start quickly.",
         "advice_ar": "افضي المكان حوالين الباب أو الدولاب لتسهيل الفك والتركيب بسرعة.",
@@ -115,9 +135,10 @@ DIAGNOSIS_KEYWORDS: dict[str, dict[str, list[str]]] = {
     "painting": {
         "keywords": [
             "paint", "wall", "ceiling", "crack", "plaster", "putty", "primer",
-            "color", "wallpaper", "humidity", "peeling",
+            "color", "wallpaper", "humidity", "peeling", "trim",
             "نقاش", "نقاشة", "دهان", "دهانات", "حيطة", "حائط", "سقف", "معجون",
             "رطوبة", "تقشير", "بويه", "بوية", "ورق حائط", "الوان", "ألوان", "تشقق",
+            "شروخ", "ترميم", "غرفة", "حلق",
         ],
         "advice_en": "Move fragile furniture away from walls and cover floors if possible.",
         "advice_ar": "ابعد الأثاث القريب من الحائط لتجهيز السطح للمعجون والدهان.",
@@ -125,101 +146,96 @@ DIAGNOSIS_KEYWORDS: dict[str, dict[str, list[str]]] = {
     "cleaning": {
         "keywords": [
             "clean", "cleaning", "sanitize", "dust", "carpet", "sofa", "deep clean",
-            "kitchen", "stain", "maid", "wash",
+            "stain", "maid", "wash", "windows", "apartment",
             "تنظيف", "نظافة", "تعقيم", "تلميع", "سجاد", "انتريه", "مفروشات",
-            "تراب", "بقع", "شقة", "غسيل", "تنظيف عميق",
+            "تراب", "بقع", "شقة", "غسيل", "تنظيف عميق", "شبابيك", "بعد الصيانة",
         ],
         "advice_en": "Mention the number of rooms and whether deep stain removal is required.",
         "advice_ar": "وضّح عدد الغرف وهل مطلوب تنظيف عميق أو غسيل سجاد وانتريه.",
     },
-    "appliance_repair": {
-        "keywords": [
-            "fridge", "refrigerator", "washer", "washing machine", "oven", "stove",
-            "microwave", "dishwasher", "dryer", "freezer", "appliance",
-            "تلاجة", "ثلاجة", "غسالة", "بوتاجاز", "فرن", "ميكروويف", "ديب فريزر",
-            "جهاز", "اجهزة", "أجهزة", "غسالة أطباق", "موتور", "تجميد",
-        ],
-        "advice_en": "Note the appliance brand/model and any error code shown on the display.",
-        "advice_ar": "سجل ماركة الجهاز أو كود العطل الظاهر على الشاشة لتوفير قطع الغيار المناسبة.",
+}
+
+# Task-level bilingual keywords to match problem_text -> job_subcategory in job_catalog.csv
+TASK_KEYWORDS: dict[str, dict[str, list[str]]] = {
+    "plumbing": {
+        "leaking_faucet": ["حنفية", "خلاط", "بتسرب", "بتنقط", "تنقيط", "تسريب حنفية", "faucet", "tap", "drip"],
+        "replace_faucet": ["تغيير حنفية", "تغيير خلاط", "تركيب خلاط", "replace faucet"],
+        "unclog_sink": ["تسليك حوض", "حوض مسدود", "بلاعة", "صرف الحوض", "clog", "unclog", "drain"],
+        "unclog_toilet": ["قاعدة مسدودة", "تسليك قاعدة", "تسليك حمام", "toilet clog", "unclog toilet"],
+        "replace_toilet": ["تغيير قاعدة", "تركيب قاعدة", "replace toilet", "install toilet"],
+        "repair_running_toilet": ["سيفون", "فلاش", "running toilet", "flush"],
+        "leaking_pipe": ["ماسورة", "مواسير", "pipe", "تسريب ماسورة", "leaking pipe"],
+        "replace_showerhead": ["دش", "سماعة", "shower"],
+        "low_water_pressure": ["ضغط المياه", "ضغط المية", "المية ضعيفة", "water pressure", "low pressure"],
+        "install_sink": ["تركيب حوض", "install sink"],
     },
-    "locksmith": {
-        "keywords": [
-            "lock", "key", "keys", "deadbolt", "cylinder", "stuck", "locked out",
-            "كالون", "كوالين", "مفتاح", "مفاتيح", "قفل", "مقفول", "مكسور في الكالون",
-            "نسخ", "سلندر", "ترباس",
-        ],
-        "advice_en": "Avoid forcing broken key fragments deeper into the lock cylinder.",
-        "advice_ar": "لا تحاول دفع الجزء المكسور داخل الكالون حتى لا يتلف القلب الداخلي.",
+    "electrical": {
+        "replace_outlet": ["بريزة", "فيشة", "outlet", "socket"],
+        "replace_switch": ["مفتاح كهرباء", "مفتاح نور", "switch"],
+        "install_light": ["نجفة", "لمبة", "إضاءة", "اضاءة", "light", "lamp", "chandelier"],
+        "install_ceiling_fan": ["مروحة", "ceiling fan", "fan"],
+        "breaker_repair": ["قاطع", "أوتوماتيك", "breaker", "fuse"],
+        "dead_outlet_diagnosis": ["بريزة مش شغالة", "كهربا قاطعة", "كشف عطل", "dead outlet", "no power"],
+        "add_outlet": ["بريزة جديدة", "سحب سلك", "add outlet"],
+        "short_circuit": ["قفلة", "شرارة", "شورت", "ماس", "short circuit", "spark", "trip"],
+        "replace_panel": ["لوحة كهرباء", "لوحة مفاتيح", "panel"],
     },
-    "pest_control": {
-        "keywords": [
-            "pest", "cockroach", "ant", "ants", "bedbug", "mouse", "rat", "insect",
-            "حشرات", "صراصير", "نمل", "بق", "فئران", "برص", "رش", "مبيد", "ناموس",
-        ],
-        "advice_en": "Keep food sealed and clear under-sink cabinets before treatment.",
-        "advice_ar": "قم بتغطية الأطعمة وتفريغ خزانات المطبخ السفلية قبل عملية الرش.",
+    "ac_repair": {
+        "ac_cleaning": ["تنظيف تكييف", "غسيل تكييف", "فلاتر", "ac clean", "filter"],
+        "ac_drain_block": ["تنقيط", "خرطوم الصرف", "صرف التكييف", "drain"],
+        "ac_capacitor": ["كابستور", "مكثف", "كمبريسور", "capacitor", "compressor"],
+        "ac_thermostat": ["ترموستات", "حساس", "thermostat", "sensor"],
+        "ac_leak_diagnosis": ["تسريب فريون", "فريون بيسرب", "freon leak", "leak"],
+        "ac_refrigerant_charge": ["شحن فريون", "ناقص فريون", "charge", "refill", "freon"],
+        "ac_weak_cooling": ["مش بيسقع", "ضعف التبريد", "بيطلع هوا سخن", "not cooling", "weak cooling"],
+        "ac_installation": ["فك وتركيب", "تركيب تكييف", "install ac", "mount"],
     },
-    "furniture_assembly": {
-        "keywords": [
-            "ikea", "assemble", "assembly", "dismantle", "install furniture",
-            "فك وتركيب", "تجميع", "ايكيا", "تركيب غرف", "عفش جديد",
-        ],
-        "advice_en": "Keep assembly manuals and all included screws/fittings together.",
-        "advice_ar": "جهز كتيب التركيب والمسامير والقطع المرفقة مع الأثاث.",
+    "carpentry": {
+        "door_adjust": ["باب بيحك", "معلق", "مش بيقفل", "ضبط باب", "كالون", "مفتاح", "door adjust", "stuck", "lock"],
+        "replace_door_handle": ["مقبض", "أوكر", "اوكر", "كالون", "ترباس", "handle", "lock", "key"],
+        "door_slab": ["ضلفة باب", "تغيير باب", "door slab", "new door"],
+        "cabinet_hinge": ["مفصلة", "مفصلات", "hinge"],
+        "shelf_install": ["رف", "أرفف", "shelf"],
+        "cabinet_repair": ["درج", "دولاب", "ضلفة دولاب", "مطبخ خشب", "cabinet", "drawer", "wardrobe"],
+        "wood_cut_fit": ["قص خشب", "تعديل خشب", "تربيزة", "سرير", "كرسي", "wood", "table", "bed", "chair"],
     },
-    "furniture_moving": {
-        "keywords": [
-            "move", "moving", "relocate", "truck", "winch", "heavy",
-            "نقل", "نقل عفش", "ونش", "شيل", "عربية نقل", "كراتين", "عزال",
-        ],
-        "advice_en": "Pack fragile items separately and mention floor number / elevator availability.",
-        "advice_ar": "غلّف القطع القابلة للكسر وحدد الدور وهل يوجد أسانسير أم تحتاج ونش.",
+    "painting": {
+        "paint_one_wall": ["حيطة", "حائط واحد", "جدار", "one wall"],
+        "paint_small_room": ["غرفة صغيرة", "أوضة صغيرة", "small room"],
+        "paint_bedroom": ["غرفة نوم", "أوضة نوم", "شقة", "bedroom", "room"],
+        "paint_ceiling": ["سقف", "ceiling"],
+        "wall_crack_repair": ["شروخ", "تشقق", "رطوبة", "تقشير", "معجون", "crack", "peeling", "humidity"],
+        "wall_patch": ["ترميم", "رقعة", "patch"],
+        "trim_touchup": ["أبواب", "حلق", "شباك", "trim", "touchup"],
     },
-    "it_support": {
-        "keywords": [
-            "computer", "laptop", "pc", "wifi", "router", "network", "printer",
-            "windows", "software", "internet",
-            "كمبيوتر", "لابتوب", "راوتر", "واي فاي", "شبكة", "انترنت", "طابعة",
-            "ويندوز", "برمجة", "بطئ", "صيانة كمبيوتر",
-        ],
-        "advice_en": "Back up important files before troubleshooting hardware or OS issues.",
-        "advice_ar": "اعمل نسخة احتياطية للملفات المهمة قبل بدء الصيانة أو تنزيل النظام.",
-    },
-    "roof_leak_repair": {
-        "keywords": [
-            "roof", "insulation", "waterproof", "terrace", "rain", "damp roof",
-            "سطح", "أسطح", "عزل", "عزل مائي", "تسريب سطح", "مطر", "خرسانة",
-        ],
-        "advice_en": "Take photos of damp spots on the roof or top ceiling for accurate inspection.",
-        "advice_ar": "صوّر أماكن الرطوبة أو تجمع المياه في السطح لتحديد نوع العزل المطلوب.",
-    },
-    "satellite_installation": {
-        "keywords": [
-            "dish", "satellite", "receiver", "signal", "lnb", "tv mount",
-            "دش", "ستالايت", "رسيفر", "إشارة", "اشارة", "طبق", "عدسة", "برمجة قنوات",
-        ],
-        "advice_en": "Ensure roof/balcony access is available for dish alignment.",
-        "advice_ar": "تأكد من إمكانية الوصول للسطح أو البلكونة لضبط اتجاه الطبق والإشارة.",
-    },
-    "delivery": {
-        "keywords": [
-            "deliver", "delivery", "pickup", "parcel", "courier", "errand",
-            "توصيل", "طلب", "طلبات", "طرد", "شحنة", "مندوب", "مشوار",
-        ],
-        "advice_en": "Share pickup and drop-off addresses clearly to avoid delays.",
-        "advice_ar": "حدد عنوان الاستلام والتسليم بدقة ورقم الهاتف للتواصل السريع.",
+    "cleaning": {
+        "small_apartment": ["شقة صغيرة", "استوديو", "small apartment"],
+        "medium_apartment": ["شقة متوسطة", "شقة", "medium apartment", "apartment"],
+        "large_apartment": ["شقة كبيرة", "فيلا", "large apartment"],
+        "kitchen_deep_clean": ["مطبخ", "دهون", "kitchen"],
+        "bathroom_clean": ["حمام", "bathroom"],
+        "windows_clean": ["شبابيك", "زجاج", "واجهات", "windows"],
+        "post_maintenance_clean": ["بعد صيانة", "بعد تشطيب", "تراب", "post maintenance"],
     },
 }
 
 
+def normalize_service_type(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    key = raw.strip().lower()
+    return SERVICE_ALIASES.get(key)
+
+
 class ModelState:
-    """Holds loaded ML artifact(s) and optional fallback technician CSV."""
+    """Holds loaded ML artifact(s), job_catalog.csv, and optional technician CSV."""
 
     def __init__(self) -> None:
         self.mode: Literal["duration_joblib", "price_joblib", "heuristic"] = "heuristic"
         self.model_version: str = "heuristic_v1"
         self.duration_art: Optional[dict[str, Any]] = None
         self.price_art: Optional[dict[str, Any]] = None
+        self.catalog_df: Optional[pd.DataFrame] = None
         self.tech_df: Optional[pd.DataFrame] = None
         self.load_error: Optional[str] = None
         self.load()
@@ -230,6 +246,7 @@ class ModelState:
             Path(env_path) if env_path else None,
             ROOT_DIR / "models" / "duration_model.joblib",
             ROOT_DIR / "dataset" / "srs dataset" / "models" / "duration_model.joblib",
+            ROOT_DIR.parent / "srs dataset" / "models" / "duration_model.joblib",
         ]
         for cand in duration_candidates:
             if cand and cand.exists():
@@ -239,7 +256,7 @@ class ModelState:
                     self.model_version = f"duration_joblib:{cand.name}"
                     logger.info("Loaded duration model from %s", cand)
                     break
-                except Exception as exc:  # pragma: no cover - depends on sklearn env
+                except Exception as exc:  # pragma: no cover
                     self.load_error = f"Failed loading {cand}: {exc}"
                     logger.warning(self.load_error)
 
@@ -255,14 +272,35 @@ class ModelState:
                     self.load_error = f"Failed loading {price_cand}: {exc}"
                     logger.warning(self.load_error)
 
+        for cat_cand in [
+            ROOT_DIR / "job_catalog.csv",
+            ROOT_DIR / "dataset" / "srs dataset" / "job_catalog.csv",
+            ROOT_DIR.parent / "srs dataset" / "job_catalog.csv",
+        ]:
+            if cat_cand.exists():
+                try:
+                    df = pd.read_csv(cat_cand)
+                    self.catalog_df = df[df["service_type"].isin(APP_SPECIALTIES)].copy()
+                    logger.info(
+                        "Loaded job catalog (%d app tasks across %d specialties) from %s",
+                        len(self.catalog_df),
+                        self.catalog_df["service_type"].nunique(),
+                        cat_cand,
+                    )
+                    break
+                except Exception as exc:
+                    logger.warning("Could not read %s: %s", cat_cand, exc)
+
         for csv_cand in [
             ROOT_DIR / "models" / "tech_table.csv",
             ROOT_DIR / "dataset" / "srs dataset" / "models" / "tech_table.csv",
+            ROOT_DIR.parent / "srs dataset" / "models" / "tech_table.csv",
         ]:
             if csv_cand.exists():
                 try:
-                    self.tech_df = pd.read_csv(csv_cand)
-                    logger.info("Loaded fallback tech table (%d rows) from %s", len(self.tech_df), csv_cand)
+                    df = pd.read_csv(csv_cand)
+                    self.tech_df = df[df["service_type"].isin(APP_SPECIALTIES)].copy()
+                    logger.info("Loaded fallback tech table (%d app rows) from %s", len(self.tech_df), csv_cand)
                     break
                 except Exception as exc:
                     logger.warning("Could not read %s: %s", csv_cand, exc)
@@ -278,6 +316,8 @@ async def verify_internal_key(x_internal_api_key: Optional[str] = Header(default
 
 class QuoteRequest(BaseModel):
     service_type: str = Field(..., min_length=2)
+    job_subcategory: Optional[str] = None
+    complexity_level: Optional[Literal["simple", "medium", "hard"]] = None
     day_of_week: str = "Monday"
     time_of_day: str = "Morning"
     weather_condition: str = "Clear"
@@ -311,7 +351,10 @@ class RecommendRequest(BaseModel):
 
 
 class DiagnoseRequest(BaseModel):
-    problem_text: str = Field(..., min_length=3, max_length=2000)
+    problem_text: str = Field(default="", max_length=2000)
+    service_type: Optional[str] = None
+    job_subcategory: Optional[str] = None
+    complexity_level: Optional[Literal["simple", "medium", "hard"]] = None
     governorate: Optional[str] = None
     city: Optional[str] = None
     area: Optional[str] = None
@@ -322,25 +365,89 @@ class DiagnoseRequest(BaseModel):
     candidates: Optional[list[CandidateTechnician]] = None
 
 
-MIN_BILLABLE_HOURS = 1.0
+def _resolve_complexity(
+    complexity_level: Optional[str],
+    complexity_factor: float,
+) -> tuple[str, float]:
+    if complexity_level and complexity_level in COMPLEXITY_FACTORS:
+        return complexity_level, COMPLEXITY_FACTORS[complexity_level]
+    if complexity_factor <= 0.94:
+        return "simple", round(complexity_factor, 2)
+    if complexity_factor >= 1.15:
+        return "hard", round(complexity_factor, 2)
+    return "medium", round(complexity_factor, 2)
+
+
+def _lookup_catalog_task(
+    svc: str,
+    job_subcategory: Optional[str],
+) -> Optional[dict[str, Any]]:
+    if STATE.catalog_df is None or not job_subcategory:
+        return None
+    sub = STATE.catalog_df[
+        (STATE.catalog_df["service_type"] == svc)
+        & (STATE.catalog_df["job_subcategory"] == job_subcategory.strip())
+    ]
+    if sub.empty:
+        return None
+    row = sub.iloc[0]
+    svc_rows = STATE.catalog_df[STATE.catalog_df["service_type"] == svc]
+    return {
+        "job_subcategory": str(row["job_subcategory"]),
+        "job_subcategory_ar": str(row["job_subcategory_ar"]),
+        "typical_duration_minutes": float(row["typical_duration_minutes"]),
+        "service_reference_minutes": float(svc_rows["typical_duration_minutes"].mean()),
+        "estimate_basis": str(row["estimate_basis"]),
+    }
+
+
+def _match_catalog_task_from_text(svc: str, text_lower: str) -> Optional[dict[str, Any]]:
+    if STATE.catalog_df is None:
+        return None
+    svc_rows = STATE.catalog_df[STATE.catalog_df["service_type"] == svc]
+    if svc_rows.empty:
+        return None
+
+    task_rules = TASK_KEYWORDS.get(svc, {})
+    best_key: Optional[str] = None
+    best_hits = 0
+    for task_key, kws in task_rules.items():
+        hits = sum(2 if len(kw) > 5 else 1 for kw in kws if kw in text_lower)
+        if hits > best_hits:
+            best_hits = hits
+            best_key = task_key
+
+    if best_key:
+        return _lookup_catalog_task(svc, best_key)
+    return None
 
 
 def _normalize_price_dict(
     svc: str,
     p: dict[str, Any],
-    hours: float,
-    hours_low: float,
-    hours_high: float,
+    duration_minutes: float,
+    range_low_minutes: float,
+    range_high_minutes: float,
     total_low: float,
     total_high: float,
     pricing_type: str,
     pricing_source: str,
+    complexity_level: str,
+    complexity_factor: float,
+    task_info: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     return {
         "service_type": svc,
-        "predicted_hours": round(hours, 2),
-        "hours_low": round(hours_low, 2),
-        "hours_high": round(hours_high, 2),
+        "job_subcategory": task_info["job_subcategory"] if task_info else None,
+        "job_subcategory_ar": task_info["job_subcategory_ar"] if task_info else None,
+        "complexity_level": complexity_level,
+        "complexity_factor": complexity_factor,
+        "duration_minutes": round(float(duration_minutes), 1),
+        "range_low_minutes": round(float(range_low_minutes), 1),
+        "range_high_minutes": round(float(range_high_minutes), 1),
+        "predicted_hours": round(float(duration_minutes) / 60.0, 2),
+        "hours_low": round(float(range_low_minutes) / 60.0, 2),
+        "hours_high": round(float(range_high_minutes) / 60.0, 2),
         "hourly_rate_egp": float(p["hourly_rate_egp"]),
         "labor_egp": float(p["labor_cost_egp"]),
         "commission_egp": float(p["app_commission_egp"]),
@@ -356,91 +463,96 @@ def _normalize_price_dict(
 
 
 def _compute_quote(req: QuoteRequest) -> dict[str, Any]:
-    svc = req.service_type.strip().lower()
-    if svc not in pricing_mod.HOURLY_RATES:
+    svc = normalize_service_type(req.service_type)
+    if not svc or svc not in pricing_mod.HOURLY_RATES:
         raise HTTPException(status_code=400, detail=f"Unsupported service_type: {req.service_type}")
 
-    # 1) Duration-based pricing model from root pricing.py
+    complexity_level, factor = _resolve_complexity(req.complexity_level, req.complexity_factor)
+    task_info = _lookup_catalog_task(svc, req.job_subcategory)
+
+    # 1) Duration-based pricing model from deployment (`pricing.py` + `duration_model.joblib`)
     if STATE.mode == "duration_joblib" and STATE.duration_art is not None:
         try:
+            if task_info is not None:
+                q = pricing_mod.quote_task(
+                    STATE.duration_art,
+                    svc,
+                    task_typical_minutes=task_info["typical_duration_minutes"],
+                    service_reference_minutes=task_info["service_reference_minutes"],
+                    complexity_factor=factor,
+                )
+                return _normalize_price_dict(
+                    svc,
+                    q,
+                    duration_minutes=float(q["duration_minutes"]),
+                    range_low_minutes=float(q["range_low_minutes"]),
+                    range_high_minutes=float(q["range_high_minutes"]),
+                    total_low=float(q["total_low_egp"]),
+                    total_high=float(q["total_high_egp"]),
+                    pricing_type=req.pricing_type,
+                    pricing_source="duration_model_task",
+                    complexity_level=complexity_level,
+                    complexity_factor=factor,
+                    task_info=task_info,
+                )
+
             q = pricing_mod.quote(STATE.duration_art, svc)
-            hours = round(float(q["working_hours"]) * req.complexity_factor, 2)
-            hours_low = round(float(q["range_low_minutes"]) / 60.0 * req.complexity_factor, 2)
-            hours_high = round(float(q["range_high_minutes"]) / 60.0 * req.complexity_factor, 2)
-            p = (
-                pricing_mod.calculate_service_price(svc, hours)
-                if req.complexity_factor != 1.0
-                else q
-            )
+            dur_min = float(q["duration_minutes"]) * factor
+            lo_min = float(q["range_low_minutes"]) * factor
+            hi_min = float(q["range_high_minutes"]) * factor
+            if factor != 1.0:
+                p = pricing_mod.calculate_service_price(svc, dur_min / 60.0)
+                lo_p = pricing_mod.calculate_service_price(svc, lo_min / 60.0)
+                hi_p = pricing_mod.calculate_service_price(svc, hi_min / 60.0)
+                total_lo = float(lo_p["customer_total_egp"])
+                total_hi = float(hi_p["customer_total_egp"])
+            else:
+                p = q
+                total_lo = float(q["total_low_egp"])
+                total_hi = float(q["total_high_egp"])
+
             return _normalize_price_dict(
                 svc,
                 p,
-                hours=hours,
-                hours_low=hours_low,
-                hours_high=hours_high,
-                total_low=float(q["total_low_egp"]) * req.complexity_factor,
-                total_high=float(q["total_high_egp"]) * req.complexity_factor,
+                duration_minutes=dur_min,
+                range_low_minutes=lo_min,
+                range_high_minutes=hi_min,
+                total_low=total_lo,
+                total_high=total_hi,
                 pricing_type=req.pricing_type,
                 pricing_source="duration_model",
+                complexity_level=complexity_level,
+                complexity_factor=factor,
+                task_info=None,
             )
         except Exception as exc:
             logger.warning("duration_model fallback triggered due to runtime error: %s", exc)
 
-    # 2) Legacy price_model.joblib when duration_model.joblib isn't present
-    if STATE.mode == "price_joblib" and STATE.price_art is not None:
-        try:
-            art = STATE.price_art
-            cols = art["feature_cols"]
-            prefixes = ("service_type_", "day_of_week_", "time_of_day_", "weather_condition_")
-            vals = {
-                "service_type": svc,
-                "day_of_week": req.day_of_week,
-                "time_of_day": req.time_of_day,
-                "weather_condition": req.weather_condition,
-            }
-            row: dict[str, int] = {}
-            for f in cols:
-                pre = next((p for p in prefixes if f.startswith(p)), None)
-                row[f] = int(vals.get(pre[:-1]) == f[len(pre):]) if pre else 0
-            raw_pred = float(art["model"].predict(pd.DataFrame([row]))[0]) * req.complexity_factor
-            rate = float(pricing_mod.HOURLY_RATES[svc])
-            estimated_hours = round(max(MIN_BILLABLE_HOURS, raw_pred / max(rate, 1.0)), 2)
-            p = pricing_mod.calculate_service_price(svc, estimated_hours)
-            lo_err, hi_err = art.get("interval", (-50.0, 50.0))
-            total_est = float(p["customer_total_egp"])
-            return _normalize_price_dict(
-                svc,
-                p,
-                hours=estimated_hours,
-                hours_low=max(MIN_BILLABLE_HOURS, estimated_hours * 0.8),
-                hours_high=estimated_hours * 1.25,
-                total_low=max(50.0, total_est + float(lo_err)),
-                total_high=total_est + float(hi_err),
-                pricing_type=req.pricing_type,
-                pricing_source="price_model",
-            )
-        except Exception as exc:
-            logger.warning("price_model fallback triggered due to runtime error: %s", exc)
+    # 2) Deterministic fallback using exact ML baseline durations & pricing.py rates
+    base_min, base_lo, base_hi = DEFAULT_SERVICE_MINUTES.get(svc, (90.0, 60.0, 120.0))
+    scale = factor
+    if task_info is not None:
+        scale *= task_info["typical_duration_minutes"] / max(task_info["service_reference_minutes"], 1.0)
+    dur_min = min(max(base_min * scale, pricing_mod.MIN_TASK_MINUTES), pricing_mod.MAX_TASK_MINUTES)
+    lo_min = min(max(base_lo * scale, pricing_mod.MIN_TASK_MINUTES), dur_min)
+    hi_min = max(min(base_hi * scale, pricing_mod.MAX_TASK_MINUTES), dur_min)
 
-    # 3) Deterministic heuristic using exact pricing.py hourly rates + commission
-    base_hours = DEFAULT_SERVICE_HOURS.get(svc, 2.0) * req.complexity_factor
-    if req.time_of_day.lower() in {"night", "late"}:
-        base_hours *= 1.1
-    if req.weather_condition.lower() in {"rain", "storm", "hot"}:
-        base_hours *= 1.05
-    hours = round(max(MIN_BILLABLE_HOURS, base_hours), 2)
-    p = pricing_mod.calculate_service_price(svc, hours)
-    total = float(p["customer_total_egp"])
+    p = pricing_mod.calculate_service_price(svc, dur_min / 60.0)
+    lo_p = pricing_mod.calculate_service_price(svc, lo_min / 60.0)
+    hi_p = pricing_mod.calculate_service_price(svc, hi_min / 60.0)
     return _normalize_price_dict(
         svc,
         p,
-        hours=hours,
-        hours_low=max(MIN_BILLABLE_HOURS, hours * 0.78),
-        hours_high=hours * 1.28,
-        total_low=max(60.0, total * 0.82),
-        total_high=total * 1.24,
+        duration_minutes=dur_min,
+        range_low_minutes=lo_min,
+        range_high_minutes=hi_min,
+        total_low=float(lo_p["customer_total_egp"]),
+        total_high=float(hi_p["customer_total_egp"]),
         pricing_type=req.pricing_type,
-        pricing_source="heuristic_hourly_rates",
+        pricing_source="heuristic_baseline_task" if task_info else "heuristic_baseline",
+        complexity_level=complexity_level,
+        complexity_factor=factor,
+        task_info=task_info,
     )
 
 
@@ -449,13 +561,12 @@ def _candidates_to_dataframe(candidates: list[CandidateTechnician]) -> pd.DataFr
     for c in candidates:
         avg_r = float(c.avg_rating or 4.5)
         n_j = int(c.n_jobs or 0)
-        # Bayesian smoothed rating if DB candidate doesn't supply one
         bayes_r = c.bayes_rating if c.bayes_rating is not None else ((n_j * avg_r + 5 * 4.4) / (n_j + 5))
         rows.append(
             {
                 "technician_id": str(c.technician_id),
                 "technician_name": c.technician_name,
-                "service_type": c.service_type,
+                "service_type": normalize_service_type(c.service_type) or c.service_type,
                 "governorate": c.governorate or "",
                 "city": c.city or "",
                 "area": c.area or "",
@@ -470,6 +581,10 @@ def _candidates_to_dataframe(candidates: list[CandidateTechnician]) -> pd.DataFr
 
 
 def _recommend_technicians(req: RecommendRequest) -> list[dict[str, Any]]:
+    svc = normalize_service_type(req.service_type)
+    if not svc:
+        return []
+
     df: Optional[pd.DataFrame] = None
     if req.candidates is not None:
         if len(req.candidates) == 0:
@@ -483,7 +598,7 @@ def _recommend_technicians(req: RecommendRequest) -> list[dict[str, Any]]:
 
     ranked = recommender_mod.recommend(
         tech=df,
-        service_type=req.service_type,
+        service_type=svc,
         governorate=req.governorate or None,
         city=req.city or None,
         area=req.area or None,
@@ -497,34 +612,64 @@ def _recommend_technicians(req: RecommendRequest) -> list[dict[str, Any]]:
     return ranked.replace({np.nan: None}).to_dict(orient="records")
 
 
-def _diagnose_problem(problem_text: str) -> dict[str, Any]:
-    text = problem_text.lower()
-    scores: dict[str, int] = {}
-    matched_terms: dict[str, list[str]] = {}
+def _diagnose_problem(
+    problem_text: str,
+    explicit_service: Optional[str] = None,
+    explicit_task: Optional[str] = None,
+    explicit_complexity: Optional[str] = None,
+) -> dict[str, Any]:
+    text = (problem_text or "").strip().lower()
+    normalized_explicit = normalize_service_type(explicit_service)
 
-    for svc, rule in DIAGNOSIS_KEYWORDS.items():
-        hits = [kw for kw in rule["keywords"] if kw in text]
-        if hits:
-            scores[svc] = sum(2 if len(kw) > 5 else 1 for kw in hits)
-            matched_terms[svc] = hits
-
-    if not scores:
-        detected = "electrical"
-        confidence = 0.45
-        matched = []
+    if normalized_explicit:
+        detected = normalized_explicit
+        confidence = 1.0
+        matched: list[str] = []
     else:
-        ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
-        detected, best_score = ranked[0]
-        total_score = sum(scores.values())
-        confidence = round(min(0.97, max(0.55, best_score / max(total_score, 1) * 0.75 + min(best_score, 4) * 0.08)), 2)
-        matched = matched_terms.get(detected, [])[:5]
+        scores: dict[str, int] = {}
+        matched_terms: dict[str, list[str]] = {}
+        for svc, rule in DIAGNOSIS_KEYWORDS.items():
+            hits = [kw for kw in rule["keywords"] if kw in text]
+            if hits:
+                scores[svc] = sum(2 if len(kw) > 5 else 1 for kw in hits)
+                matched_terms[svc] = hits
+
+        if not scores:
+            detected = "electrical"
+            confidence = 0.45
+            matched = []
+        else:
+            ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+            detected, best_score = ranked[0]
+            total_score = sum(scores.values())
+            confidence = round(
+                min(0.97, max(0.55, best_score / max(total_score, 1) * 0.75 + min(best_score, 4) * 0.08)),
+                2,
+            )
+            matched = matched_terms.get(detected, [])[:5]
 
     urgency_keywords = [
         "urgent", "emergency", "now", "fire", "flood", "spark", "burst", "shock",
         "طوارئ", "فورا", "فوراً", "بسرعة", "حالاً", "حالا", "بيخر", "ماس كهربائي", "خطر", "شرارة",
     ]
     is_urgent = any(u in text for u in urgency_keywords)
-    complexity = 1.25 if is_urgent or len(text) > 140 else 1.0
+
+    if explicit_complexity and explicit_complexity in COMPLEXITY_FACTORS:
+        complexity_level = explicit_complexity
+        complexity_factor = COMPLEXITY_FACTORS[explicit_complexity]
+    elif is_urgent or any(w in text for w in ("صعبة", "كبير", "كبيرة", "كتير", "hard", "major", "replace panel")):
+        complexity_level = "hard"
+        complexity_factor = COMPLEXITY_FACTORS["hard"]
+    elif any(w in text for w in ("بسيطة", "بسيط", "صغير", "صغيرة", "simple", "minor", "quick")):
+        complexity_level = "simple"
+        complexity_factor = COMPLEXITY_FACTORS["simple"]
+    else:
+        complexity_level = "medium"
+        complexity_factor = COMPLEXITY_FACTORS["medium"]
+
+    task_info = _lookup_catalog_task(detected, explicit_task)
+    if task_info is None and text:
+        task_info = _match_catalog_task_from_text(detected, text)
 
     meta = SERVICE_META.get(detected, {"en": detected.replace("_", " ").title(), "ar": detected})
     rule = DIAGNOSIS_KEYWORDS.get(detected, {})
@@ -533,16 +678,19 @@ def _diagnose_problem(problem_text: str) -> dict[str, Any]:
         "service_type": detected,
         "service_name_en": meta["en"],
         "service_name_ar": meta["ar"],
+        "job_subcategory": task_info["job_subcategory"] if task_info else None,
+        "job_subcategory_ar": task_info["job_subcategory_ar"] if task_info else None,
         "confidence": confidence,
         "urgency": "high" if is_urgent else "normal",
-        "complexity_factor": complexity,
+        "complexity_level": complexity_level,
+        "complexity_factor": complexity_factor,
         "matched_keywords": matched,
         "advice_en": rule.get("advice_en", "Describe exact symptoms and share a photo if available."),
         "advice_ar": rule.get("advice_ar", "صف المشكلة بدقة وأرفق صورة إن أمكن لتقدير أدق."),
     }
 
 
-app = FastAPI(title="San3a AI Service", version="1.0.0")
+app = FastAPI(title="San3a AI Service", version="2.0.0")
 
 
 @app.get("/internal/ai/health")
@@ -552,8 +700,40 @@ def health() -> dict[str, Any]:
         "model_mode": STATE.mode,
         "model_version": STATE.model_version,
         "load_error": STATE.load_error,
-        "supported_services": sorted(pricing_mod.HOURLY_RATES.keys()),
+        "supported_services": list(APP_SPECIALTIES),
+        "catalog_tasks_count": int(len(STATE.catalog_df)) if STATE.catalog_df is not None else 0,
         "tech_table_rows": int(len(STATE.tech_df)) if STATE.tech_df is not None else 0,
+    }
+
+
+@app.get("/internal/ai/catalog")
+def get_catalog() -> dict[str, Any]:
+    tasks_by_service: dict[str, list[dict[str, Any]]] = {s: [] for s in APP_SPECIALTIES}
+    if STATE.catalog_df is not None:
+        for _, row in STATE.catalog_df.iterrows():
+            svc = str(row["service_type"])
+            if svc in tasks_by_service:
+                tasks_by_service[svc].append(
+                    {
+                        "job_subcategory": str(row["job_subcategory"]),
+                        "job_subcategory_ar": str(row["job_subcategory_ar"]),
+                        "min_duration_minutes": int(row["min_duration_minutes"]),
+                        "typical_duration_minutes": int(row["typical_duration_minutes"]),
+                        "max_duration_minutes": int(row["max_duration_minutes"]),
+                        "estimate_basis": str(row["estimate_basis"]),
+                    }
+                )
+    return {
+        "services": [
+            {
+                "service_type": svc,
+                "name_en": SERVICE_META[svc]["en"],
+                "name_ar": SERVICE_META[svc]["ar"],
+                "hourly_rate_egp": pricing_mod.HOURLY_RATES[svc],
+                "tasks": tasks_by_service[svc],
+            }
+            for svc in APP_SPECIALTIES
+        ]
     }
 
 
@@ -564,15 +744,19 @@ def post_quote(req: QuoteRequest) -> dict[str, Any]:
 
 @app.post("/internal/ai/recommend", dependencies=[Depends(verify_internal_key)])
 def post_recommend(req: RecommendRequest) -> dict[str, Any]:
+    svc = normalize_service_type(req.service_type)
+    if not svc:
+        raise HTTPException(status_code=400, detail=f"Unsupported service_type: {req.service_type}")
+
     predicted_price = req.predicted_price
     quote_data: Optional[dict[str, Any]] = None
     if predicted_price is None:
-        quote_data = _compute_quote(QuoteRequest(service_type=req.service_type))
+        quote_data = _compute_quote(QuoteRequest(service_type=svc))
         predicted_price = float(quote_data["total_egp"])
 
     recs = _recommend_technicians(
         RecommendRequest(
-            service_type=req.service_type,
+            service_type=svc,
             governorate=req.governorate,
             city=req.city,
             area=req.area,
@@ -583,7 +767,7 @@ def post_recommend(req: RecommendRequest) -> dict[str, Any]:
         )
     )
     return {
-        "service_type": req.service_type,
+        "service_type": svc,
         "predicted_price": predicted_price,
         "quote": quote_data,
         "model_version": STATE.model_version,
@@ -593,10 +777,23 @@ def post_recommend(req: RecommendRequest) -> dict[str, Any]:
 
 @app.post("/internal/ai/diagnose", dependencies=[Depends(verify_internal_key)])
 def post_diagnose(req: DiagnoseRequest) -> dict[str, Any]:
-    diag = _diagnose_problem(req.problem_text)
+    if not req.problem_text.strip() and not req.service_type:
+        raise HTTPException(
+            status_code=400,
+            detail="Either problem_text or service_type must be provided.",
+        )
+
+    diag = _diagnose_problem(
+        req.problem_text,
+        explicit_service=req.service_type,
+        explicit_task=req.job_subcategory,
+        explicit_complexity=req.complexity_level,
+    )
     quote_data = _compute_quote(
         QuoteRequest(
             service_type=diag["service_type"],
+            job_subcategory=diag["job_subcategory"],
+            complexity_level=diag["complexity_level"],
             day_of_week=req.day_of_week,
             time_of_day=req.time_of_day,
             weather_condition=req.weather_condition,

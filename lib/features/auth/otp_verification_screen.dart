@@ -21,11 +21,15 @@ class OtpVerificationScreen extends StatefulWidget {
     this.contact = '+20 10 1234 5678',
     this.role = UserRole.customer,
     this.isReset = false,
+    this.otpChannel,
+    this.displayContact,
   });
 
   final String contact;
   final UserRole role;
   final bool isReset;
+  final String? otpChannel;
+  final String? displayContact;
 
   @override
   State<OtpVerificationScreen> createState() => _OtpVerificationScreenState();
@@ -43,6 +47,14 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   }
 
   bool get _isComplete => _digits.every((String d) => d.isNotEmpty);
+
+  bool get _isEmailChannel =>
+      widget.otpChannel == 'email' ||
+      (widget.displayContact ?? widget.contact).contains('@');
+
+  bool get _isWhatsappChannel => widget.otpChannel == 'whatsapp';
+
+  String get _shownTarget => widget.displayContact ?? widget.contact;
 
   @override
   void initState() {
@@ -103,7 +115,20 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
       _startTimer();
       showMessage(
         context,
-        AppL10n.pick('A new code has been sent.', 'تم إرسال رمز جديد.'),
+        _isEmailChannel
+            ? AppL10n.pick(
+                'A new code has been sent to your email.',
+                'تم إرسال رمز جديد إلى بريدك الإلكتروني.',
+              )
+            : _isWhatsappChannel
+                ? AppL10n.pick(
+                    'A new code has been sent via WhatsApp.',
+                    'تم إرسال رمز جديد عبر واتساب.',
+                  )
+                : AppL10n.pick(
+                    'A new verification code has been sent.',
+                    'تم إرسال رمز تأكيد جديد.',
+                  ),
       );
     } on AuthException catch (e) {
       if (!mounted) return;
@@ -247,22 +272,27 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Row(
+                    const Row(
                       children: <Widget>[
-                        const San3aBackButton(),
-                        const Spacer(),
-                        const Icon(
+                        San3aBackButton(),
+                        Spacer(),
+                        Icon(
                           Icons.edit_rounded,
                           color: AppColors.primary,
                           size: 22,
                         ),
-                        const Spacer(),
-                        const SizedBox(width: 40),
+                        Spacer(),
+                        SizedBox(width: 40),
                       ],
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      AppL10n.pick('Verify your number', 'تحقق من رقمك'),
+                      _isEmailChannel
+                          ? AppL10n.pick(
+                              'Verify your email',
+                              'تأكيد البريد الإلكتروني',
+                            )
+                          : AppL10n.pick('Verify your number', 'تحقق من رقمك'),
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 27,
@@ -271,23 +301,89 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      AppL10n.tr('Enter the 4-digit code sent to'),
+                      _isEmailChannel
+                          ? AppL10n.pick(
+                              'Enter the 4-digit verification code sent to your email',
+                              'أدخل رمز التأكيد المكون من 4 أرقام المرسل إلى بريدك الإلكتروني',
+                            )
+                          : _isWhatsappChannel
+                              ? AppL10n.pick(
+                                  'Enter the 4-digit WhatsApp verification code sent to',
+                                  'أدخل رمز التأكيد المكون من 4 أرقام المرسل عبر واتساب إلى',
+                                )
+                              : AppL10n.tr('Enter the 4-digit code sent to'),
                       style: TextStyle(
                         color: Colors.white.withValues(alpha: 0.8),
                         fontSize: 14.5,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Directionality(
-                      textDirection: TextDirection.ltr,
-                      child: Text(
-                        widget.contact,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w800,
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (_isEmailChannel || _isWhatsappChannel) ...<Widget>[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: (_isEmailChannel
+                                      ? AppColors.primary
+                                      : const Color(0xFF16A34A))
+                                  .withValues(alpha: 0.22),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: (_isEmailChannel
+                                        ? AppColors.primary
+                                        : const Color(0xFF22C55E))
+                                    .withValues(alpha: 0.5),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(
+                                  _isEmailChannel
+                                      ? Icons.email_rounded
+                                      : Icons.chat_rounded,
+                                  color: _isEmailChannel
+                                      ? AppColors.primary
+                                      : const Color(0xFF4ADE80),
+                                  size: 14,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  _isEmailChannel
+                                      ? AppL10n.pick('Email', 'إيميل')
+                                      : AppL10n.pick('WhatsApp', 'واتساب'),
+                                  style: TextStyle(
+                                    color: _isEmailChannel
+                                        ? AppColors.primary
+                                        : const Color(0xFF4ADE80),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        Flexible(
+                          child: Directionality(
+                            textDirection: TextDirection.ltr,
+                            child: Text(
+                              _shownTarget,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                     const SizedBox(height: 28),
                     Directionality(

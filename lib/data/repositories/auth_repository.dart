@@ -114,6 +114,8 @@ class ApiAuthRepository implements AuthRepository {
         role: roleStr == 'provider' ? UserRole.provider : UserRole.customer,
         otpTarget: (data['otp_target'] as String?) ?? (phone.isNotEmpty ? phone : email),
         resendAfterSeconds: (data['resend_after_seconds'] as num?)?.toInt() ?? 45,
+        otpChannel: data['otp_channel'] as String?,
+        otpDestination: data['otp_destination'] as String?,
       );
     } on ApiException catch (e) {
       throw AuthException(e.message, code: e.code);

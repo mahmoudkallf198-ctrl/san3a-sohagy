@@ -55,7 +55,7 @@ class ApiHomeRepository implements HomeRepository {
   Future<HomeData> fetchHome() async {
     final List<dynamic> results = await Future.wait<dynamic>(<Future<dynamic>>[
       fetchCategories(),
-      fetchProviders(sort: 'top_rated', limit: 30),
+      fetchProviders(sort: 'top_rated', limit: 200),
       _tryFetchDefaultLocation(),
     ]);
 
